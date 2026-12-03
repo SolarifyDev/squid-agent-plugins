@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "squid": {
+      "url": "http://localhost:5000/mcp",
+      "headers": {
+        "X-API-KEY": "${env:SQUID_API_KEY}"
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "squid",
+  "url": "${SQUID_URL}/mcp",
+  "headers": {
+    "X-API-KEY": "${SQUID_API_KEY}"
+  },
+  "examples": {
+    "SQUID_URL": "http://localhost:5000"
+  }
+}
