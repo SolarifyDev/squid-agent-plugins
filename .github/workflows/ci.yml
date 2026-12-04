@@ -26,6 +26,9 @@ jobs:
       - name: Lint skills
         run: node scripts/lint-skills.ts
 
+      - name: Generated TOML parses
+        run: git ls-files -z '*.toml' | xargs -0 python3 -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]'
+
       - name: Validate the Claude Code plugin and marketplace
         run: npx --yes @anthropic-ai/claude-code@2.1.332 plugin validate --strict .
 

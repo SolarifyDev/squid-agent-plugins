@@ -41,13 +41,28 @@ For a project-scoped server, commit [`templates/claude-code-mcp.json`](templates
 
 ### Codex CLI / IDE
 
-Append to `~/.codex/config.toml`. Source: [`templates/codex-config.toml`](templates/codex-config.toml).
+Add the server to `~/.codex/config.toml` (or `.codex/config.toml` in a trusted project). Source: [`templates/codex-config.toml`](templates/codex-config.toml).
 
 ```toml
 [mcp_servers.squid]
 url = "http://localhost:5000/mcp"
 env_http_headers = { "X-API-KEY" = "SQUID_API_KEY" }
 ```
+
+Or from a shell, sending the key as `Authorization: Bearer` (Squid accepts both):
+
+```sh
+codex mcp add squid --url http://localhost:5000/mcp --bearer-token-env-var SQUID_API_KEY
+```
+
+Then install the skill as a Codex plugin:
+
+```sh
+codex plugin marketplace add SolarifyDev/squid-agent-plugins
+codex plugin add squid@squid
+```
+
+The Codex plugin carries only the skill. Codex reads a plugin's MCP server with a fixed URL and no variable expansion, so it could not point at your server; the server entry above stays in `config.toml`. Without the plugin, copy the skill into `~/.agents/skills/squid/` as described in [Skill without a plugin](#skill-without-a-plugin).
 
 ### VS Code / Copilot
 
@@ -124,6 +139,18 @@ Claude Code (`.mcp.json`, or one `claude mcp add-json` per entry):
 }
 ```
 
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.squid-prod]
+url = "https://squid.example.com/mcp"
+env_http_headers = { "X-API-KEY" = "SQUID_PROD_API_KEY" }
+
+[mcp_servers.squid-staging]
+url = "https://squid-staging.example.com/mcp"
+env_http_headers = { "X-API-KEY" = "SQUID_STAGING_API_KEY" }
+```
+
 <!-- END GENERATED: multi-instance -->
 
 ## Skill without a plugin
@@ -143,6 +170,7 @@ Config formats were checked against each harness's official documentation (and, 
 | Harness | Verified | Not verified |
 | --- | --- | --- |
 | Claude Code | Plugin manifest, `userConfig` with `sensitive` (keychain), `${user_config.*}` in plugin `.mcp.json`, marketplace with `source: "./"`, `${VAR}` in `url`/`headers` ([plugins reference](https://code.claude.com/docs/en/plugins-reference), [MCP](https://code.claude.com/docs/en/mcp)). `claude plugin validate .` passes | Install against a live Squid server |
+| Codex CLI / IDE | `[mcp_servers]` with `url` + `env_http_headers` / `bearer_token_env_var`, `codex mcp add --url --bearer-token-env-var` ([MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), [config reference](https://learn.chatgpt.com/docs/config-file/config-reference)); `.agents/plugins/marketplace.json` + `.codex-plugin/plugin.json` ([plugins](https://developers.openai.com/codex/plugins/build/), `openai/codex` source). Codex CLI 0.147.0, isolated `CODEX_HOME`: marketplace add, `codex plugin add squid@squid` and `codex mcp list` all succeed | Headers on the wire against a live Squid server; the plugin in the ChatGPT desktop app |
 
 ## Compatibility
 

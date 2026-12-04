@@ -19,9 +19,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const envReference = /^\$\{([A-Z][A-Z0-9_]*)\}$/;
 const envPlaceholder = /\$\{([A-Z][A-Z0-9_]*)\}/g;
 const keyShapedLiteral = /API-[A-Z0-9]{8,}/;
+const codexPluginDir = "plugins/codex";
+const codexCategory = "Coding";
 
 // Directories whose every file is generated: a file there that the generator no longer writes is stale.
-const managedDirs = ["templates"];
+const managedDirs = ["templates", `${codexPluginDir}/skills`];
 
 // ── Source ───────────────────────────────────────────────────────────
 
@@ -187,16 +189,50 @@ function tomlKey(name: string): string {
   return /^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name);
 }
 
+// Codex plugin MCP files take a fixed url with no variable expansion and no per-user override, so a packaged server could only ever
+// point at one address. The Codex plugin therefore carries the skill only; the server goes in config.toml, where the user sets the URL.
+function codexPluginManifest({ template, pkg }: Context): string {
+  const interfaceFields = { displayName: "Squid", shortDescription: "Deploy and manage applications on a Squid server", developerName: pkg.author.name, category: codexCategory, websiteURL: pkg.homepage };
+  const description = "The Squid skill for Codex. Add the Squid MCP server to config.toml (see the README).";
+  return json({ name: template.name, version: pkg.version, description, keywords: pkg.keywords, skills: "./skills/", interface: interfaceFields });
+}
+
+function codexMarketplace({ template }: Context): string {
+  const plugin = { name: template.name, source: { source: "local", path: `./${codexPluginDir}` }, policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" }, category: codexCategory };
+  return json({ name: template.name, interface: { displayName: "Squid" }, plugins: [plugin] });
+}
+
+// Codex plugin paths must stay inside the plugin folder, so the skill is copied, not referenced.
+function skillCopies(destination: string): Output[] {
+  return listFiles("skills").map((file) => [`${destination}/${file}`, readText(file)]);
+}
+
 function codexOutputs(ctx: Context): Output[] {
-  return [["templates/codex-config.toml", codexToml([ctx.server])]];
+  return [
+    [`${codexPluginDir}/.codex-plugin/plugin.json`, codexPluginManifest(ctx)],
+    [".agents/plugins/marketplace.json", codexMarketplace(ctx)],
+    ...skillCopies(codexPluginDir),
+    ["templates/codex-config.toml", codexToml([ctx.server])]
+  ];
 }
 
 function codexSection(ctx: Context): string {
+  const slug = repoSlug(ctx.pkg);
+  const name = ctx.template.name;
+  const bearer = ctx.server.headers[0].envVar;
   return `### Codex CLI / IDE
 
-Append to \`~/.codex/config.toml\`. Source: [\`templates/codex-config.toml\`](templates/codex-config.toml).
+Add the server to \`~/.codex/config.toml\` (or \`.codex/config.toml\` in a trusted project). Source: [\`templates/codex-config.toml\`](templates/codex-config.toml).
 
-${fence("toml", codexToml([ctx.server]))}`;
+${fence("toml", codexToml([ctx.server]))}
+Or from a shell, sending the key as \`Authorization: Bearer\` (Squid accepts both):
+
+${fence("sh", `codex mcp add ${name} --url ${ctx.server.url} --bearer-token-env-var ${bearer}`)}
+Then install the skill as a Codex plugin:
+
+${fence("sh", `codex plugin marketplace add ${slug}\ncodex plugin add ${name}@${name}`)}
+The Codex plugin carries only the skill. Codex reads a plugin's MCP server with a fixed URL and no variable expansion, so it could not point at your server; the server entry above stays in \`config.toml\`. Without the plugin, copy the skill into \`~/.agents/skills/squid/\` as described in [Skill without a plugin](#skill-without-a-plugin).
+`;
 }
 
 // ── VS Code / Copilot ────────────────────────────────────────────────
@@ -269,7 +305,10 @@ function multiInstanceSection(ctx: Context): string {
 
 Claude Code (\`.mcp.json\`, or one \`claude mcp add-json\` per entry):
 
-${fence("json", claudeCodeMcp(ctx.instances))}`;
+${fence("json", claudeCodeMcp(ctx.instances))}
+Codex (\`~/.codex/config.toml\`):
+
+${fence("toml", codexToml(ctx.instances))}`;
 }
 
 const sections: Section[] = [
