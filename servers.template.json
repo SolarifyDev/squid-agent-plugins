@@ -4,7 +4,20 @@
   "headers": {
     "X-API-KEY": "${SQUID_API_KEY}"
   },
-  "examples": {
-    "SQUID_URL": "http://localhost:5000"
+  "variables": {
+    "SQUID_URL": {
+      "title": "Squid URL",
+      "description": "Base URL of the Squid server, for example http://localhost:5000 (no trailing /mcp).",
+      "example": "http://localhost:5000"
+    },
+    "SQUID_API_KEY": {
+      "title": "Squid API key",
+      "description": "API key of the Squid user the agent acts as.",
+      "secret": true
+    }
+  },
+  "instances": {
+    "squid-prod": "https://squid.example.com",
+    "squid-staging": "https://squid-staging.example.com"
   }
 }

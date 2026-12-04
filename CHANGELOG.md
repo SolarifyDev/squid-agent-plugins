@@ -6,3 +6,4 @@ All notable changes to this project are documented here. Versions follow [Semant
 
 - Scaffold the repository: `servers.template.json`, the `generate` script and CI.
 - Add the `squid` skill (`skills/squid/`), which teaches any harness to drive Squid through its `squid_*` MCP tools, and a skill lint in CI.
+- Add the Claude Code plugin and marketplace (`.claude-plugin/`): it asks for the Squid URL and API key (kept in the system keychain) and brings the MCP server and the `squid` skill. Every harness file is now generated from `servers.template.json`, `package.json` and `skills/`.

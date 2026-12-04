@@ -1,145 +1,334 @@
-// Renders per-harness MCP config snippets and the README install section from servers.template.json.
+// Renders every harness package, install snippet, skill copy and generated README section from servers.template.json, package.json and skills/.
 // Usage: node scripts/generate.ts [--check]
-//   --check  exit 1 if any generated file is missing or differs from what would be written.
+//   --check  exit 1 if any generated file is missing, differs from what would be written, or is no longer generated.
 
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-type ServerTemplate = { name: string; url: string; headers: Record<string, string>; examples: Record<string, string> };
-type Server = { name: string; url: string; headers: { name: string; envVar: string }[] };
-type Snippet = { harness: string; file: string; render: (server: Server) => string; note: string; extra?: (server: Server) => string };
+type Variable = { title: string; description: string; example?: string; secret?: boolean };
+type ServerTemplate = { name: string; url: string; headers: Record<string, string>; variables: Record<string, Variable>; instances: Record<string, string> };
+type PackageInfo = { version: string; description: string; license: string; author: { name: string; url: string }; homepage: string; repository: string; keywords: string[] };
+type Header = { name: string; envVar: string };
+type Server = { name: string; url: string; headers: Header[] };
+type Context = { template: ServerTemplate; pkg: PackageInfo; server: Server; instances: Server[] };
+type Output = [file: string, content: string];
+type Section = { marker: string; render: (ctx: Context) => string };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const readmeBegin = "<!-- BEGIN GENERATED: install -->";
-const readmeEnd = "<!-- END GENERATED: install -->";
 const envReference = /^\$\{([A-Z][A-Z0-9_]*)\}$/;
+const envPlaceholder = /\$\{([A-Z][A-Z0-9_]*)\}/g;
 const keyShapedLiteral = /API-[A-Z0-9]{8,}/;
+
+// Directories whose every file is generated: a file there that the generator no longer writes is stale.
+const managedDirs = ["templates"];
 
 // ── Source ───────────────────────────────────────────────────────────
 
-function loadTemplate(): ServerTemplate {
-  const template = JSON.parse(readFileSync(join(root, "servers.template.json"), "utf8")) as ServerTemplate;
+function readText(file: string): string {
+  return readFileSync(join(root, file), "utf8");
+}
 
-  for (const field of ["name", "url", "headers", "examples"] as const)
+function loadTemplate(): ServerTemplate {
+  const template = JSON.parse(readText("servers.template.json")) as ServerTemplate;
+
+  for (const field of ["name", "url", "headers", "variables", "instances"] as const)
     if (!template[field]) throw new Error(`servers.template.json: missing "${field}"`);
 
   return template;
 }
 
-function resolveUrl(template: ServerTemplate): string {
-  return template.url.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (_, name: string) => {
-    const example = template.examples[name];
-    if (!example) throw new Error(`servers.template.json: url uses \${${name}} but examples.${name} is not set`);
-    return example;
-  });
+function loadPackage(): PackageInfo {
+  return JSON.parse(readText("package.json")) as PackageInfo;
 }
 
-function resolveHeaders(template: ServerTemplate): Server["headers"] {
+function substitute(text: string, reference: (envVar: string) => string): string {
+  return text.replace(envPlaceholder, (_, name: string) => reference(name));
+}
+
+function urlVariable(template: ServerTemplate): string {
+  const names = [...template.url.matchAll(envPlaceholder)].map((match) => match[1]);
+  if (names.length !== 1) throw new Error(`servers.template.json: url must use exactly one variable (the server's base URL), found ${names.length}`);
+  return names[0];
+}
+
+function declared(template: ServerTemplate, name: string): Variable {
+  const variable = template.variables[name];
+  if (!variable) throw new Error(`servers.template.json: \${${name}} is used but variables.${name} is not declared`);
+  return variable;
+}
+
+function exampleUrl(template: ServerTemplate): string {
+  const name = urlVariable(template);
+  const example = declared(template, name).example;
+  if (!example) throw new Error(`servers.template.json: variables.${name}.example is required`);
+  return example;
+}
+
+function resolveHeaders(template: ServerTemplate): Header[] {
   return Object.entries(template.headers).map(([name, value]) => {
     const match = envReference.exec(value);
     if (!match) throw new Error(`servers.template.json: header ${name} must be an env reference like \${VAR}, never a literal`);
+    if (!declared(template, match[1]).secret) throw new Error(`servers.template.json: variables.${match[1]} carries a header credential and must set "secret": true`);
     return { name, envVar: match[1] };
   });
 }
 
-function buildServer(template: ServerTemplate): Server {
-  return { name: template.name, url: resolveUrl(template), headers: resolveHeaders(template) };
+function envPrefix(serverName: string): string {
+  return serverName.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
 }
 
-// ── Harness renderers ────────────────────────────────────────────────
-
-function headersWith(server: Server, reference: (envVar: string) => string): Record<string, string> {
-  return Object.fromEntries(server.headers.map((h) => [h.name, reference(h.envVar)]));
+// squid-prod keeps the template's header names but reads SQUID_PROD_API_KEY instead of SQUID_API_KEY.
+function buildInstance(template: ServerTemplate, base: Server, name: string, baseUrl: string): Server {
+  const basePrefix = `${envPrefix(base.name)}_`;
+  const rename = (envVar: string) => `${envPrefix(name)}_${envVar.startsWith(basePrefix) ? envVar.slice(basePrefix.length) : envVar}`;
+  return { name, url: substitute(template.url, () => baseUrl), headers: base.headers.map((h) => ({ name: h.name, envVar: rename(h.envVar) })) };
 }
+
+function buildContext(): Context {
+  const template = loadTemplate();
+  const server = { name: template.name, url: substitute(template.url, () => exampleUrl(template)), headers: resolveHeaders(template) };
+  const instances = Object.entries(template.instances).map(([name, url]) => buildInstance(template, server, name, url));
+  return { template, pkg: loadPackage(), server, instances };
+}
+
+function repoSlug(pkg: PackageInfo): string {
+  return new URL(pkg.repository).pathname.replace(/^\/|\.git$/g, "");
+}
+
+// ── Rendering helpers ────────────────────────────────────────────────
 
 function json(value: unknown): string {
   return JSON.stringify(value, null, 2) + "\n";
 }
 
-function claudeCode(server: Server): string {
-  return json({ mcpServers: { [server.name]: { type: "http", url: server.url, headers: headersWith(server, (v) => `\${${v}}`) } } });
+function headersWith(server: Server, reference: (envVar: string) => string): Record<string, string> {
+  return Object.fromEntries(server.headers.map((h) => [h.name, reference(h.envVar)]));
 }
 
-function codex(server: Server): string {
-  const headers = server.headers.map((h) => `"${h.name}" = "${h.envVar}"`).join(", ");
-  return `[mcp_servers.${server.name}]\nurl = "${server.url}"\nenv_http_headers = { ${headers} }\n`;
+function byName(servers: Server[], entry: (server: Server) => unknown): Record<string, unknown> {
+  return Object.fromEntries(servers.map((server) => [server.name, entry(server)]));
 }
 
-function vscode(server: Server): string {
-  const inputs = server.headers.map((h) => ({ type: "promptString", id: h.envVar.toLowerCase(), description: `${h.name} for ${server.name}`, password: true }));
-  const headers = Object.fromEntries(server.headers.map((h) => [h.name, `\${input:${h.envVar.toLowerCase()}}`]));
-  return json({ inputs, servers: { [server.name]: { type: "http", url: server.url, headers } } });
+function envVarList(server: Server): string {
+  return server.headers.map((h) => `\`${h.envVar}\``).join(", ");
 }
 
-function cursorConfig(server: Server): Record<string, unknown> {
+// ── Claude Code ──────────────────────────────────────────────────────
+
+function claudeCodeEntry(server: Server): Record<string, unknown> {
+  return { type: "http", url: server.url, headers: headersWith(server, (v) => `\${${v}}`) };
+}
+
+function claudeCodeMcp(servers: Server[]): string {
+  return json({ mcpServers: byName(servers, claudeCodeEntry) });
+}
+
+function userConfigKey(envVar: string): string {
+  return envVar.toLowerCase();
+}
+
+function userConfigOption(variable: Variable): Record<string, unknown> {
+  const extra = variable.secret ? { sensitive: true } : { default: variable.example };
+  return { type: "string", title: variable.title, description: variable.description, required: true, ...extra };
+}
+
+// The plugin reads the URL and key from its own user config (key kept in the system keychain), not from the shell.
+// The server sits inline in plugin.json: a root .mcp.json would also load as an unresolvable project server for anyone working in this repository.
+function claudePluginServers({ template }: Context): Record<string, unknown> {
+  const reference = (envVar: string) => `\${user_config.${userConfigKey(envVar)}}`;
+  const headers = Object.fromEntries(Object.entries(template.headers).map(([name, value]) => [name, substitute(value, reference)]));
+  return { [template.name]: { type: "http", url: substitute(template.url, reference), headers } };
+}
+
+function claudePluginManifest(ctx: Context): string {
+  const { template, pkg } = ctx;
+  const userConfig = Object.fromEntries(Object.entries(template.variables).map(([name, variable]) => [userConfigKey(name), userConfigOption(variable)]));
+  return json({ name: template.name, version: pkg.version, description: pkg.description, author: pkg.author, homepage: pkg.homepage, repository: pkg.repository, license: pkg.license, keywords: pkg.keywords, userConfig, mcpServers: claudePluginServers(ctx) });
+}
+
+function claudeMarketplace({ template, pkg }: Context): string {
+  return json({ name: template.name, owner: pkg.author, description: pkg.description, plugins: [{ name: template.name, source: "./", description: pkg.description }] });
+}
+
+function claudeCodeOutputs(ctx: Context): Output[] {
+  return [
+    [".claude-plugin/plugin.json", claudePluginManifest(ctx)],
+    [".claude-plugin/marketplace.json", claudeMarketplace(ctx)],
+    ["templates/claude-code-mcp.json", claudeCodeMcp([ctx.server])]
+  ];
+}
+
+function claudeCodeSection(ctx: Context): string {
+  const slug = repoSlug(ctx.pkg);
+  const name = ctx.template.name;
+  const addJson = `claude mcp add-json ${name} '${JSON.stringify(claudeCodeEntry(ctx.server))}'`;
+  return `### Claude Code
+
+Install the plugin. It asks for the Squid URL and API key and keeps the key in the system keychain, not in \`settings.json\`. The plugin brings the MCP server and the \`${name}\` skill.
+
+${fence("text", `/plugin marketplace add ${slug}\n/plugin install ${name}@${name}`)}
+From a shell: \`claude plugin marketplace add ${slug}\`, then \`claude plugin install ${name}@${name}\`.
+
+Without the plugin, add the server yourself (the single quotes keep \`\${${ctx.server.headers[0].envVar}}\` for Claude Code to read at connect time) and copy the skill as described in [Skill without a plugin](#skill-without-a-plugin):
+
+${fence("sh", addJson)}
+For a project-scoped server, commit [\`templates/claude-code-mcp.json\`](templates/claude-code-mcp.json) as \`.mcp.json\`.
+`;
+}
+
+// ── Codex ────────────────────────────────────────────────────────────
+
+function codexToml(servers: Server[]): string {
+  return servers.map((server) => `[mcp_servers.${tomlKey(server.name)}]\nurl = "${server.url}"\nenv_http_headers = { ${server.headers.map((h) => `"${h.name}" = "${h.envVar}"`).join(", ")} }\n`).join("\n");
+}
+
+function tomlKey(name: string): string {
+  return /^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name);
+}
+
+function codexOutputs(ctx: Context): Output[] {
+  return [["templates/codex-config.toml", codexToml([ctx.server])]];
+}
+
+function codexSection(ctx: Context): string {
+  return `### Codex CLI / IDE
+
+Append to \`~/.codex/config.toml\`. Source: [\`templates/codex-config.toml\`](templates/codex-config.toml).
+
+${fence("toml", codexToml([ctx.server]))}`;
+}
+
+// ── VS Code / Copilot ────────────────────────────────────────────────
+
+function vscodeInputId(envVar: string): string {
+  return envVar.toLowerCase();
+}
+
+function vscodeEditorMcp(servers: Server[]): string {
+  const inputs = servers.flatMap((server) => server.headers.map((h) => ({ type: "promptString", id: vscodeInputId(h.envVar), description: `${h.name} for ${server.name}`, password: true })));
+  return json({ inputs, servers: byName(servers, (server) => ({ type: "http", url: server.url, headers: headersWith(server, (v) => `\${input:${vscodeInputId(v)}}`) })) });
+}
+
+function vscodeOutputs(ctx: Context): Output[] {
+  return [["templates/vscode-mcp.json", vscodeEditorMcp([ctx.server])]];
+}
+
+function vscodeSection(ctx: Context): string {
+  return `### VS Code / Copilot
+
+Workspace \`.vscode/mcp.json\`; VS Code prompts for the key and stores it securely. Source: [\`templates/vscode-mcp.json\`](templates/vscode-mcp.json).
+
+${fence("json", vscodeEditorMcp([ctx.server]))}`;
+}
+
+// ── Cursor ───────────────────────────────────────────────────────────
+
+function cursorEntry(server: Server): Record<string, unknown> {
   return { url: server.url, headers: headersWith(server, (v) => `\${env:${v}}`) };
 }
 
-function cursor(server: Server): string {
-  return json({ mcpServers: { [server.name]: cursorConfig(server) } });
+function cursorMcp(servers: Server[]): string {
+  return json({ mcpServers: byName(servers, cursorEntry) });
 }
 
 function cursorDeeplink(server: Server): string {
-  const config = Buffer.from(JSON.stringify(cursorConfig(server))).toString("base64");
-  return `cursor://anysphere.cursor-deeplink/mcp/install?name=${server.name}&config=${config}`;
+  const config = Buffer.from(JSON.stringify(cursorEntry(server))).toString("base64");
+  return `cursor://anysphere.cursor-deeplink/mcp/install?name=${encodeURIComponent(server.name)}&config=${encodeURIComponent(config)}`;
 }
 
-const snippets: Snippet[] = [
-  { harness: "Claude Code", file: "templates/claude-code-mcp.json", render: claudeCode, note: "Project `.mcp.json`, or pass the inner server object to `claude mcp add-json squid '<json>'`." },
-  { harness: "Codex CLI / IDE", file: "templates/codex-config.toml", render: codex, note: "Append to `~/.codex/config.toml`." },
-  { harness: "VS Code / Copilot", file: "templates/vscode-mcp.json", render: vscode, note: "Workspace `.vscode/mcp.json`; VS Code prompts for the key and stores it securely." },
-  { harness: "Cursor", file: "templates/cursor-mcp.json", render: cursor, note: "`.cursor/mcp.json` or `~/.cursor/mcp.json`.", extra: (server) => `One-click install: [Add to Cursor](${cursorDeeplink(server)})` }
+function cursorOutputs(ctx: Context): Output[] {
+  return [["templates/cursor-mcp.json", cursorMcp([ctx.server])]];
+}
+
+function cursorSection(ctx: Context): string {
+  return `### Cursor
+
+\`.cursor/mcp.json\` or \`~/.cursor/mcp.json\`. Source: [\`templates/cursor-mcp.json\`](templates/cursor-mcp.json).
+
+${fence("json", cursorMcp([ctx.server]))}
+One-click install: [Add to Cursor](${cursorDeeplink(ctx.server)})
+`;
+}
+
+// ── README sections ──────────────────────────────────────────────────
+
+function fence(language: string, body: string): string {
+  return `\`\`\`${language}\n${body}${body.endsWith("\n") ? "" : "\n"}\`\`\`\n`;
+}
+
+function installSection(ctx: Context): string {
+  const intro = `Each snippet points at \`${ctx.server.url}\` and reads the key from ${envVarList(ctx.server)}. Replace the URL for a remote server.\n`;
+  return [intro, claudeCodeSection(ctx), codexSection(ctx), vscodeSection(ctx), cursorSection(ctx)].join("\n");
+}
+
+function multiInstanceSection(ctx: Context): string {
+  const names = ctx.instances.map((s) => `\`${s.name}\``).join(" and ");
+  const keys = ctx.instances.map(envVarList).join(" and ");
+  return `Add one server entry per Squid server, each with its own name, URL and key variable: here ${names}, reading ${keys}. The tool names are the same on every server; the harness shows which server each tool belongs to, and the skill confirms the server before any change.
+
+Claude Code (\`.mcp.json\`, or one \`claude mcp add-json\` per entry):
+
+${fence("json", claudeCodeMcp(ctx.instances))}`;
+}
+
+const sections: Section[] = [
+  { marker: "install", render: installSection },
+  { marker: "multi-instance", render: multiInstanceSection }
 ];
 
-// ── README section ───────────────────────────────────────────────────
-
-function fenceLanguage(file: string): string {
-  return file.endsWith(".toml") ? "toml" : "json";
+function spliceSection(readme: string, marker: string, body: string): string {
+  const begin = `<!-- BEGIN GENERATED: ${marker} -->`;
+  const end = `<!-- END GENERATED: ${marker} -->`;
+  const from = readme.indexOf(begin);
+  const to = readme.indexOf(end);
+  if (from < 0 || to < from) throw new Error(`README.md: missing ${begin} / ${end} markers`);
+  return `${readme.slice(0, from)}${begin}\n${body}\n${readme.slice(to)}`;
 }
 
-function renderSnippetSection(snippet: Snippet, server: Server): string {
-  const extra = snippet.extra ? `\n${snippet.extra(server)}\n` : "";
-  return `### ${snippet.harness}\n\n${snippet.note} Source: [\`${snippet.file}\`](${snippet.file}).\n\n\`\`\`${fenceLanguage(snippet.file)}\n${snippet.render(server)}\`\`\`\n${extra}`;
-}
-
-function renderReadmeSection(server: Server): string {
-  const envVars = server.headers.map((h) => `\`${h.envVar}\``).join(", ");
-  const intro = `Each snippet points at \`${server.url}\` and reads the key from ${envVars}. Replace the URL for a remote server.\n`;
-  return [readmeBegin, intro, ...snippets.map((s) => renderSnippetSection(s, server)), readmeEnd].join("\n");
-}
-
-function spliceReadme(readme: string, section: string): string {
-  const begin = readme.indexOf(readmeBegin);
-  const end = readme.indexOf(readmeEnd);
-  if (begin < 0 || end < begin) throw new Error(`README.md: missing ${readmeBegin} / ${readmeEnd} markers`);
-  return readme.slice(0, begin) + section + readme.slice(end + readmeEnd.length);
+function readmeOutput(ctx: Context): Output {
+  return ["README.md", sections.reduce((readme, section) => spliceSection(readme, section.marker, section.render(ctx)), readText("README.md"))];
 }
 
 // ── Output ───────────────────────────────────────────────────────────
 
-function buildOutputs(server: Server): Map<string, string> {
-  const outputs = new Map(snippets.map((s) => [s.file, s.render(server)]));
-  outputs.set("README.md", spliceReadme(readFileSync(join(root, "README.md"), "utf8"), renderReadmeSection(server)));
-  return outputs;
+function buildOutputs(ctx: Context): Map<string, string> {
+  return new Map([...claudeCodeOutputs(ctx), ...codexOutputs(ctx), ...vscodeOutputs(ctx), ...cursorOutputs(ctx), readmeOutput(ctx)]);
 }
 
-function ensureNoKeyShapedLiterals(outputs: Map<string, string>): void {
-  for (const [file, content] of outputs)
+function ensureWellFormed(outputs: Map<string, string>): void {
+  for (const [file, content] of outputs) {
     if (keyShapedLiteral.test(content)) throw new Error(`${file}: contains an API-key-shaped literal`);
+    if (file.endsWith(".json")) JSON.parse(content);
+  }
+}
+
+function listFiles(dir: string): string[] {
+  if (!existsSync(join(root, dir))) return [];
+  return readdirSync(join(root, dir), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name).slice(root.length + 1));
+}
+
+function findOrphans(outputs: Map<string, string>): string[] {
+  return managedDirs.flatMap(listFiles).filter((file) => !outputs.has(file));
 }
 
 function findStale(outputs: Map<string, string>): string[] {
-  return [...outputs].filter(([file, content]) => !existsSync(join(root, file)) || readFileSync(join(root, file), "utf8") !== content).map(([file]) => file);
+  const changed = [...outputs].filter(([file, content]) => !existsSync(join(root, file)) || readText(file) !== content).map(([file]) => file);
+  return [...changed, ...findOrphans(outputs)];
 }
 
 function writeOutputs(outputs: Map<string, string>): void {
-  for (const [file, content] of outputs) writeFileSync(join(root, file), content);
+  for (const file of findOrphans(outputs)) rmSync(join(root, file));
+
+  for (const [file, content] of outputs) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), content);
+  }
 }
 
 function main(): void {
-  const outputs = buildOutputs(buildServer(loadTemplate()));
-  ensureNoKeyShapedLiterals(outputs);
+  const outputs = buildOutputs(buildContext());
+  ensureWellFormed(outputs);
 
   if (!process.argv.includes("--check")) return writeOutputs(outputs);
 

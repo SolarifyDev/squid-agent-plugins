@@ -1,5 +1,15 @@
 {
   "name": "squid-agent-plugins",
+  "version": "0.1.0",
+  "description": "Connects AI coding agents to a Squid deployment server through its MCP tools and the Squid skill.",
+  "license": "MIT",
+  "author": {
+    "name": "SolarifyDev",
+    "url": "https://github.com/SolarifyDev"
+  },
+  "homepage": "https://github.com/SolarifyDev/squid-agent-plugins",
+  "repository": "https://github.com/SolarifyDev/squid-agent-plugins",
+  "keywords": ["squid", "deployment", "mcp", "skills"],
   "private": true,
   "type": "module",
   "engines": {

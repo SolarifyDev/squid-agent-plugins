@@ -26,6 +26,9 @@ jobs:
       - name: Lint skills
         run: node scripts/lint-skills.ts
 
+      - name: Validate the Claude Code plugin and marketplace
+        run: npx --yes @anthropic-ai/claude-code@2.1.332 plugin validate --strict .
+
       - name: Lint Markdown
         uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         with:

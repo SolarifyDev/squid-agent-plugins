@@ -1,0 +1,15 @@
+{
+  "name": "squid",
+  "owner": {
+    "name": "SolarifyDev",
+    "url": "https://github.com/SolarifyDev"
+  },
+  "description": "Connects AI coding agents to a Squid deployment server through its MCP tools and the Squid skill.",
+  "plugins": [
+    {
+      "name": "squid",
+      "source": "./",
+      "description": "Connects AI coding agents to a Squid deployment server through its MCP tools and the Squid skill."
+    }
+  ]
+}
