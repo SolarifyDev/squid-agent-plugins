@@ -1,0 +1,43 @@
+{
+  "name": "squid",
+  "version": "0.1.0",
+  "description": "Connects AI coding agents to a Squid deployment server through its MCP tools and the Squid skill.",
+  "author": {
+    "name": "SolarifyDev",
+    "url": "https://github.com/SolarifyDev"
+  },
+  "homepage": "https://github.com/SolarifyDev/squid-agent-plugins",
+  "repository": "https://github.com/SolarifyDev/squid-agent-plugins",
+  "license": "MIT",
+  "keywords": [
+    "squid",
+    "deployment",
+    "mcp",
+    "skills"
+  ],
+  "userConfig": {
+    "squid_url": {
+      "type": "string",
+      "title": "Squid URL",
+      "description": "Base URL of the Squid server, for example http://localhost:5000 (no trailing /mcp).",
+      "required": true,
+      "default": "http://localhost:5000"
+    },
+    "squid_api_key": {
+      "type": "string",
+      "title": "Squid API key",
+      "description": "API key of the Squid user the agent acts as.",
+      "required": true,
+      "sensitive": true
+    }
+  },
+  "mcpServers": {
+    "squid": {
+      "type": "http",
+      "url": "${user_config.squid_url}/mcp",
+      "headers": {
+        "X-API-KEY": "${user_config.squid_api_key}"
+      }
+    }
+  }
+}

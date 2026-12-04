@@ -1,0 +1,9 @@
+extensions:
+  squid:
+    enabled: true
+    type: streamable_http
+    name: squid
+    uri: "http://localhost:5000/mcp"
+    headers:
+      "X-API-KEY": "${SQUID_API_KEY}"
+    timeout: 300
