@@ -23,6 +23,9 @@ jobs:
       - name: Generated files are up to date
         run: node scripts/generate.ts --check
 
+      - name: Lint skills
+        run: node scripts/lint-skills.ts
+
       - name: Lint Markdown
         uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         with:

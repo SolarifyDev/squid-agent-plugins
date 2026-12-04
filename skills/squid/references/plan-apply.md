@@ -1,0 +1,60 @@
+# Plans: preview, confirm, apply
+
+## Build the operations
+
+`squid_preview_plan` takes `operations` (1 to 50) and an optional `spaceId`. Each operation has:
+
+- `ref`: a unique name within the plan: a lower-case letter first, then lower-case letters, digits, `-` or `_`, at most 32 characters.
+- `operationId`: from `squid_search_operations` (`kind` `change`, `how` `preview_plan`).
+- `routeValues` and `body`: shaped as `squid_describe_operation` shows.
+
+A later operation can use an earlier one's result: put `{ "$ref": "<ref>", "path": "<JSON pointer>" }` in place of a route value or body value, for example `{ "$ref": "project", "path": "/id" }` for the id of the project an earlier operation creates. Operations apply in order.
+
+The curated `squid_plan_*` tools build a one-operation plan for you (its `ref` is `op`). They take the operation's own input, plus `spaceId`.
+
+## Read the preview
+
+The result's `data` is the plan; next to it are `nextStep` and, when the plan can be applied, `applyWith`.
+
+- `token` and `expiresAt`: present only when nothing is blocked. The token binds the user, the space, the exact operations and the current state of every resource they name.
+- `risk`: the highest risk of the operations. For an agent, touching a protected environment raises it to `High`.
+- `requiresConfirmation`: whether a person must confirm before it applies.
+- Per operation: `ref`, `operationId`, `summary`, `risk`, `outcome` (`Ready`, `Blocked` or `Deferred`), `blockers`, `deferred` (checks that wait for an earlier operation's result and run at apply), `permissions`, `targets`, `riskReasons`, `diff` and `completeness` (`Generic`, or `Rich` when the operation's own checks ran too, with the findings in `rich`).
+- `applyWith`: the exact arguments for `squid_apply_plan`.
+
+Present it as a short list: what each operation does, where, the risk and why. Include the diff for updates and deletes; secret fields show only as set.
+
+## Apply
+
+Call `squid_apply_plan` with `applyWith` exactly as given, before `expiresAt`. You may add `idempotencyKey` (letters, digits, `_`, `.`, `:`, `-`; at most 128 characters). Change nothing else: a different request is refused and needs a new preview. Never send `confirmationMethod`; only the server records how a plan was confirmed.
+
+### When confirmation is required
+
+The server decides how, never you:
+
+1. **The harness can show a form.** During the apply call the server has the harness ask the user, with the plan summary and one yes/no question. On yes, the plan applies. On no, decline or cancel, the result is `data.status` `NotApplied` with `reason` `declined` and the user's `answer` (`decline`, `cancel` or `unconfirmed`); nothing ran and the token is unused. Report it; do not apply again unless the user asks. A `confirmedPlanId` you send in this case is ignored, so never use it to skip the question.
+2. **The harness cannot show a form.** The apply call fails with `errorKind` `ConfirmationRequired` (`code` 409). Its text holds the plan summary; its `data` holds `planId`, `risk`, `expiresAt` and the operations.
+   - Show the summary to the user as given and ask a direct yes/no question.
+   - Only on an explicit yes, call `squid_apply_plan` again with the same arguments (including your `idempotencyKey`, if you set one) plus `confirmedPlanId` = that `planId`.
+   - On no, or anything short of a clear yes, do not apply.
+
+If the apply fails with `RequestStateInvalid`, the confirmation could not be verified and nothing ran: call `squid_apply_plan` again with the same arguments so the user is asked again.
+
+### Idempotency, retries and resuming
+
+Every apply carries an idempotency key: yours, or, when you send none, one derived from the token.
+
+- **Retry** (timeout, dropped connection, unclear outcome): call again with exactly the same arguments and key. It never applies twice: a finished apply answers its first result again; one still running answers "in progress", so wait the stated seconds and call again.
+- **Resume** after `Interrupted`, `PartiallyApplied` or `Failed`: calling again with the same key only answers the same result. Fix the cause of the failure first, then call `squid_apply_plan` with the same arguments and a **new** `idempotencyKey`. Operations that already completed answer their first result instead of running again; the rest run. Or preview the remaining work as a new plan.
+- `IdempotencyKeyReused`: that key was already used for a different apply; use a new key only if you mean a new apply. If the server says the plan was already applied, do not apply it again; read what it did.
+- A replayed result leaves out secret fields and the token. That is expected.
+
+## After apply
+
+The result's `data` has `planId`, `status` and `operations` (each with `ref`, `operationId`, `status`, `data` and `errors`), plus a `nextStep`.
+
+- `Applied`: report what changed, with ids from each operation's `data`.
+- `PartiallyApplied`: say which operations applied, which failed and which did not run (`NotRun`). What ran stays applied.
+- `Failed`: the first operation failed; nothing was applied. Explain its `errors`.
+- `Interrupted`: the call was cut off; what ran stays applied. Resume as above.
+- Deployments: poll `squid_get_task` with the `taskId`, then read `squid_get_task_log` if it does not succeed.
