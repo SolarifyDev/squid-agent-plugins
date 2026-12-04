@@ -108,8 +108,9 @@ Tested combinations of harness, harness version and Squid version will be listed
 The install snippets in `templates/` and the generated section of this README are rendered from `servers.template.json`. Edit that file (or `scripts/generate.ts`), never the generated output.
 
 ```sh
-npm run generate   # rewrite templates/ and the README install section
-npm run check      # fail if any generated file is stale (CI runs this)
+npm run generate     # rewrite templates/ and the README install section
+npm run check        # fail if any generated file is stale (CI runs this)
+npm run lint:skills  # check skills/*/SKILL.md against the Agent Skills spec (CI runs this)
 ```
 
 Requires Node.js 22.18 or later (runs TypeScript directly, no dependencies).
