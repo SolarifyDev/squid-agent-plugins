@@ -237,6 +237,9 @@ The Codex plugin carries only the skill. Codex reads a plugin's MCP server with 
 
 // ── VS Code / Copilot ────────────────────────────────────────────────
 
+// The mcpServers format (workspace .mcp.json, ~/.copilot/mcp-config.json) has the same shape and ${VAR} syntax as Claude Code.
+const copilotMcp = claudeCodeMcp;
+
 function vscodeInputId(envVar: string): string {
   return envVar.toLowerCase();
 }
@@ -247,13 +250,19 @@ function vscodeEditorMcp(servers: Server[]): string {
 }
 
 function vscodeOutputs(ctx: Context): Output[] {
-  return [["templates/vscode-mcp.json", vscodeEditorMcp([ctx.server])]];
+  return [
+    ["templates/copilot-mcp.json", copilotMcp([ctx.server])],
+    ["templates/vscode-mcp.json", vscodeEditorMcp([ctx.server])]
+  ];
 }
 
 function vscodeSection(ctx: Context): string {
   return `### VS Code / Copilot
 
-Workspace \`.vscode/mcp.json\`; VS Code prompts for the key and stores it securely. Source: [\`templates/vscode-mcp.json\`](templates/vscode-mcp.json).
+User-wide in \`~/.copilot/mcp-config.json\` (read by VS Code and the Copilot CLI), or in a workspace \`.mcp.json\`. Source: [\`templates/copilot-mcp.json\`](templates/copilot-mcp.json).
+
+${fence("json", copilotMcp([ctx.server]))}
+Or use the editor format, \`.vscode/mcp.json\`, where VS Code prompts for the key once and keeps it in its secret storage. Source: [\`templates/vscode-mcp.json\`](templates/vscode-mcp.json).
 
 ${fence("json", vscodeEditorMcp([ctx.server]))}`;
 }
@@ -319,6 +328,106 @@ Google stopped serving Gemini CLI to Google AI Pro, Ultra and free individual ac
 `;
 }
 
+// ── Other harnesses ──────────────────────────────────────────────────
+
+function yamlString(value: string): string {
+  return JSON.stringify(value);
+}
+
+function yamlHeaders(server: Server, indent: string, reference: (envVar: string) => string): string {
+  return server.headers.map((h) => `${indent}${yamlString(h.name)}: ${yamlString(reference(h.envVar))}\n`).join("");
+}
+
+function opencodeConfig(servers: Server[]): string {
+  const entry = (server: Server) => ({ type: "remote", url: server.url, oauth: false, headers: headersWith(server, (v) => `{env:${v}}`) });
+  return json({ $schema: "https://opencode.ai/config.json", mcp: { servers: byName(servers, entry) } });
+}
+
+function gooseConfig(servers: Server[]): string {
+  const entry = (server: Server) => `  ${server.name}:\n    enabled: true\n    type: streamable_http\n    name: ${server.name}\n    uri: ${yamlString(server.url)}\n    headers:\n${yamlHeaders(server, "      ", (v) => `\${${v}}`)}    timeout: 300\n`;
+  return `extensions:\n${servers.map(entry).join("")}`;
+}
+
+function clineSettings(servers: Server[]): string {
+  return json({ mcpServers: byName(servers, (server) => ({ type: "streamableHttp", url: server.url, headers: headersWith(server, (v) => `\${${v}}`), disabled: false, autoApprove: [] })) });
+}
+
+function continueBlock(servers: Server[]): string {
+  const entry = (server: Server) => `  - name: ${server.name}\n    type: streamable-http\n    url: ${yamlString(server.url)}\n    requestOptions:\n      headers:\n${yamlHeaders(server, "        ", (v) => `\${{ secrets.${v} }}`)}`;
+  return `name: Squid\nversion: 0.0.1\nschema: v1\nmcpServers:\n${servers.map(entry).join("")}`;
+}
+
+function antigravityConfig(servers: Server[]): string {
+  return json({ mcpServers: byName(servers, (server) => ({ serverUrl: server.url, headers: headersWith(server, (v) => `\${${v}}`) })) });
+}
+
+function otherOutputs(ctx: Context): Output[] {
+  return [
+    ["templates/opencode.json", opencodeConfig([ctx.server])],
+    ["templates/goose-config.yaml", gooseConfig([ctx.server])],
+    ["templates/cline_mcp_settings.json", clineSettings([ctx.server])],
+    ["templates/continue-squid.yaml", continueBlock([ctx.server])],
+    ["templates/antigravity-mcp_config.json", antigravityConfig([ctx.server])]
+  ];
+}
+
+// Said wherever a harness documents headers but not variable expansion inside them.
+function unverifiedExpansion(harness: string, server: Server): string {
+  return `${harness} does not document variable expansion in header values, so whether it sends the value of ${envVarList(server)} or the literal text is unverified. If Squid answers 401, the text was sent as is; do not paste the key into the file instead, and please report it.`;
+}
+
+function opencodeSection(ctx: Context): string {
+  const header = ctx.server.headers[0];
+  return `### OpenCode
+
+Add to \`opencode.json\` in the project or to \`~/.config/opencode/opencode.json\`. \`oauth: false\` stops OpenCode from trying OAuth against an API-key server. Source: [\`templates/opencode.json\`](templates/opencode.json).
+
+${fence("json", opencodeConfig([ctx.server]))}
+Or from a shell: \`opencode mcp add ${ctx.server.name} --url ${ctx.server.url} --header '${header.name}={env:${header.envVar}}'\`, then add \`"oauth": false\` to the entry.
+`;
+}
+
+function gooseSection(ctx: Context): string {
+  return `### Goose
+
+Add under \`extensions:\` in \`~/.config/goose/config.yaml\`, or run \`goose configure\` and choose a remote extension (Streamable HTTP). Source: [\`templates/goose-config.yaml\`](templates/goose-config.yaml).
+
+${fence("yaml", gooseConfig([ctx.server]))}
+${unverifiedExpansion("Goose", ctx.server)}
+`;
+}
+
+function clineSection(ctx: Context): string {
+  return `### Cline
+
+In Cline, open MCP Servers, then Configure MCP Servers, and add the entry to \`cline_mcp_settings.json\` (Cline CLI: \`~/.cline/data/settings/cline_mcp_settings.json\`). Keep \`"type": "streamableHttp"\`; without it Cline uses the legacy SSE transport. Source: [\`templates/cline_mcp_settings.json\`](templates/cline_mcp_settings.json).
+
+${fence("json", clineSettings([ctx.server]))}
+${unverifiedExpansion("Cline", ctx.server)}
+`;
+}
+
+function continueSection(ctx: Context): string {
+  const header = ctx.server.headers[0];
+  return `### Continue
+
+Save as \`.continue/mcpServers/squid.yaml\` in the workspace. Continue resolves \`\${{ secrets.${header.envVar} }}\` from a \`.env\` file (workspace root, \`.continue/.env\` or \`~/.continue/.env\`); only the Continue CLI also reads the shell environment. Keep that \`.env\` file out of version control. Source: [\`templates/continue-squid.yaml\`](templates/continue-squid.yaml).
+
+${fence("yaml", continueBlock([ctx.server]))}
+Continue documents \`requestOptions\` for \`streamable-http\` MCP servers and \`headers\` inside \`requestOptions\` for models; that the headers apply to MCP requests is unverified.
+`;
+}
+
+function antigravitySection(ctx: Context): string {
+  return `### Antigravity
+
+Add to \`~/.gemini/config/mcp_config.json\` (all workspaces) or \`.agents/mcp_config.json\` (one workspace). Antigravity uses \`serverUrl\` and supports only Streamable HTTP. Source: [\`templates/antigravity-mcp_config.json\`](templates/antigravity-mcp_config.json).
+
+${fence("json", antigravityConfig([ctx.server]))}
+${unverifiedExpansion("Antigravity", ctx.server)}
+`;
+}
+
 // ── README sections ──────────────────────────────────────────────────
 
 function fence(language: string, body: string): string {
@@ -327,7 +436,7 @@ function fence(language: string, body: string): string {
 
 function installSection(ctx: Context): string {
   const intro = `Each snippet points at \`${ctx.server.url}\` and reads the key from ${envVarList(ctx.server)}. Replace the URL for a remote server.\n`;
-  return [intro, claudeCodeSection(ctx), codexSection(ctx), vscodeSection(ctx), cursorSection(ctx), geminiSection(ctx)].join("\n");
+  return [intro, claudeCodeSection(ctx), codexSection(ctx), vscodeSection(ctx), cursorSection(ctx), geminiSection(ctx), opencodeSection(ctx), gooseSection(ctx), clineSection(ctx), continueSection(ctx), antigravitySection(ctx)].join("\n");
 }
 
 function multiInstanceSection(ctx: Context): string {
@@ -338,7 +447,7 @@ function multiInstanceSection(ctx: Context): string {
 Claude Code (\`.mcp.json\`, or one \`claude mcp add-json\` per entry):
 
 ${fence("json", claudeCodeMcp(ctx.instances))}
-Codex (\`~/.codex/config.toml\`):
+VS Code / Copilot (\`mcpServers\` format) takes the same entries. Codex (\`~/.codex/config.toml\`):
 
 ${fence("toml", codexToml(ctx.instances))}`;
 }
@@ -364,7 +473,7 @@ function readmeOutput(ctx: Context): Output {
 // ── Output ───────────────────────────────────────────────────────────
 
 function buildOutputs(ctx: Context): Map<string, string> {
-  return new Map([...claudeCodeOutputs(ctx), ...codexOutputs(ctx), ...vscodeOutputs(ctx), ...cursorOutputs(ctx), ...geminiOutputs(ctx), readmeOutput(ctx)]);
+  return new Map([...claudeCodeOutputs(ctx), ...codexOutputs(ctx), ...vscodeOutputs(ctx), ...cursorOutputs(ctx), ...geminiOutputs(ctx), ...otherOutputs(ctx), readmeOutput(ctx)]);
 }
 
 function ensureWellFormed(outputs: Map<string, string>): void {

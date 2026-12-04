@@ -29,6 +29,16 @@ jobs:
       - name: Generated TOML parses
         run: git ls-files -z '*.toml' | xargs -0 python3 -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]'
 
+      - name: Generated YAML parses
+        run: git ls-files -z '*.yaml' '*.yml' | xargs -0 -n1 yq '.' > /dev/null
+
+      - name: No key-shaped literals
+        run: |
+          if git grep -nE 'API-[A-Z0-9]{8,}'; then
+            echo "::error::API-key-shaped literal found; keys must come from env vars or the harness's secret prompt"
+            exit 1
+          fi
+
       - name: Validate the Claude Code plugin and marketplace
         run: npx --yes @anthropic-ai/claude-code@2.1.332 plugin validate --strict .
 
