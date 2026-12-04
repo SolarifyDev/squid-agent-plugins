@@ -109,6 +109,22 @@ Workspace `.vscode/mcp.json`; VS Code prompts for the key and stores it securely
 
 One-click install: [Add to Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=squid&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0OjUwMDAvbWNwIiwiaGVhZGVycyI6eyJYLUFQSS1LRVkiOiIke2VudjpTUVVJRF9BUElfS0VZfSJ9fQ%3D%3D)
 
+### Gemini CLI
+
+Install the extension. It asks for the Squid URL and API key (the key goes to the system keychain) and brings the MCP server and the `squid` skill.
+
+```sh
+gemini extensions install https://github.com/SolarifyDev/squid-agent-plugins
+```
+
+Without the extension (the single quotes keep `${SQUID_API_KEY}` for Gemini CLI to resolve when it loads its settings):
+
+```sh
+gemini mcp add --scope user --transport http --header 'X-API-KEY: ${SQUID_API_KEY}' squid http://localhost:5000/mcp
+```
+
+Google stopped serving Gemini CLI to Google AI Pro, Ultra and free individual accounts on June 18, 2026; it still runs with a paid Gemini API key ([announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)). Its successor is [Antigravity](https://antigravity.google/docs/mcp).
+
 <!-- END GENERATED: install -->
 
 ## Multiple Squid servers
@@ -171,6 +187,7 @@ Config formats were checked against each harness's official documentation (and, 
 | --- | --- | --- |
 | Claude Code | Plugin manifest, `userConfig` with `sensitive` (keychain), `${user_config.*}` in plugin `.mcp.json`, marketplace with `source: "./"`, `${VAR}` in `url`/`headers` ([plugins reference](https://code.claude.com/docs/en/plugins-reference), [MCP](https://code.claude.com/docs/en/mcp)). `claude plugin validate .` passes | Install against a live Squid server |
 | Codex CLI / IDE | `[mcp_servers]` with `url` + `env_http_headers` / `bearer_token_env_var`, `codex mcp add --url --bearer-token-env-var` ([MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), [config reference](https://learn.chatgpt.com/docs/config-file/config-reference)); `.agents/plugins/marketplace.json` + `.codex-plugin/plugin.json` ([plugins](https://developers.openai.com/codex/plugins/build/), `openai/codex` source). Codex CLI 0.147.0, isolated `CODEX_HOME`: marketplace add, `codex plugin add squid@squid` and `codex mcp list` all succeed | Headers on the wire against a live Squid server; the plugin in the ChatGPT desktop app |
+| Gemini CLI | `gemini-extension.json` with `mcpServers`, `settings` (`sensitive` → keychain) and `skills/` ([extensions reference](https://github.com/google-gemini/gemini-cli/blob/main/docs/extensions/reference.md)); `${VAR}` in manifest strings ([configuration](https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/configuration.md)). Gemini CLI 0.72.0, isolated `HOME`: `gemini extensions validate .` passes; after `extensions install` and after `gemini mcp add`, `gemini mcp list` sent `X-API-KEY` with the value of `SQUID_API_KEY` to a local probe server. MCP servers stay disabled in folders Gemini CLI does not trust | Values entered at the install prompt (keychain path); `url` + `type: "http"` is what `gemini mcp add` writes and what 0.72.0 prefers, while the MCP doc page still describes `httpUrl` |
 
 ## Compatibility
 

@@ -287,6 +287,38 @@ One-click install: [Add to Cursor](${cursorDeeplink(ctx.server)})
 `;
 }
 
+// ── Gemini CLI ───────────────────────────────────────────────────────
+
+// Gemini CLI resolves \${VAR} in the manifest from the extension's settings (sensitive ones from the keychain) before the shell environment.
+function geminiSetting(name: string, variable: Variable): Record<string, unknown> {
+  return { name: variable.title, description: variable.description, envVar: name, ...(variable.secret ? { sensitive: true } : {}) };
+}
+
+function geminiExtension({ template, pkg }: Context): string {
+  const server = { type: "http", url: template.url, headers: template.headers };
+  const settings = Object.entries(template.variables).map(([name, variable]) => geminiSetting(name, variable));
+  return json({ name: template.name, version: pkg.version, description: pkg.description, mcpServers: { [template.name]: server }, settings });
+}
+
+function geminiOutputs(ctx: Context): Output[] {
+  return [["gemini-extension.json", geminiExtension(ctx)]];
+}
+
+function geminiSection(ctx: Context): string {
+  const header = ctx.server.headers[0];
+  const name = ctx.template.name;
+  return `### Gemini CLI
+
+Install the extension. It asks for the Squid URL and API key (the key goes to the system keychain) and brings the MCP server and the \`${name}\` skill.
+
+${fence("sh", `gemini extensions install ${ctx.pkg.homepage}`)}
+Without the extension (the single quotes keep \`\${${header.envVar}}\` for Gemini CLI to resolve when it loads its settings):
+
+${fence("sh", `gemini mcp add --scope user --transport http --header '${header.name}: \${${header.envVar}}' ${name} ${ctx.server.url}`)}
+Google stopped serving Gemini CLI to Google AI Pro, Ultra and free individual accounts on June 18, 2026; it still runs with a paid Gemini API key ([announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)). Its successor is [Antigravity](https://antigravity.google/docs/mcp).
+`;
+}
+
 // ── README sections ──────────────────────────────────────────────────
 
 function fence(language: string, body: string): string {
@@ -295,7 +327,7 @@ function fence(language: string, body: string): string {
 
 function installSection(ctx: Context): string {
   const intro = `Each snippet points at \`${ctx.server.url}\` and reads the key from ${envVarList(ctx.server)}. Replace the URL for a remote server.\n`;
-  return [intro, claudeCodeSection(ctx), codexSection(ctx), vscodeSection(ctx), cursorSection(ctx)].join("\n");
+  return [intro, claudeCodeSection(ctx), codexSection(ctx), vscodeSection(ctx), cursorSection(ctx), geminiSection(ctx)].join("\n");
 }
 
 function multiInstanceSection(ctx: Context): string {
@@ -332,7 +364,7 @@ function readmeOutput(ctx: Context): Output {
 // ── Output ───────────────────────────────────────────────────────────
 
 function buildOutputs(ctx: Context): Map<string, string> {
-  return new Map([...claudeCodeOutputs(ctx), ...codexOutputs(ctx), ...vscodeOutputs(ctx), ...cursorOutputs(ctx), readmeOutput(ctx)]);
+  return new Map([...claudeCodeOutputs(ctx), ...codexOutputs(ctx), ...vscodeOutputs(ctx), ...cursorOutputs(ctx), ...geminiOutputs(ctx), readmeOutput(ctx)]);
 }
 
 function ensureWellFormed(outputs: Map<string, string>): void {
