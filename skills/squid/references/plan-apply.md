@@ -8,7 +8,7 @@
 - `operationId`: from `squid_search_operations` (`kind` `change`, `how` `preview_plan`).
 - `routeValues` and `body`: shaped as `squid_describe_operation` shows.
 
-A later operation can use an earlier one's result: put `{ "$ref": "<ref>", "path": "<JSON pointer>" }` in place of a route value or body value, for example `{ "$ref": "project", "path": "/id" }` for the id of the project an earlier operation creates. Operations apply in order.
+A later operation can use an earlier one's result: put `{"$ref": "<ref>", "path": "<JSON pointer>"}` in place of a route value or body value. `ref` names an earlier operation of the same plan; `path` points into that operation's answer data, as the `dataSchema` of `squid_describe_operation` shows it: `{"$ref": "project", "path": "/id"}` for the id of a project an earlier operation creates, `/deploymentProcessId` for its process. Operations apply in order. A field holding a reference is checked when the plan applies (`deferred`, code `UnresolvedReference`); a reference to a later or unknown operation is an `InvalidReference` blocker.
 
 The curated `squid_plan_*` tools build a one-operation plan for you (its `ref` is `op`). They take the operation's own input, plus `spaceId`.
 
@@ -19,10 +19,11 @@ The result's `data` is the plan; next to it are `nextStep` and, when the plan ca
 - `token` and `expiresAt`: present only when nothing is blocked. The token binds the user, the space, the exact operations and the current state of every resource they name.
 - `risk`: the highest risk of the operations. For an agent, touching a protected environment raises it to `High`.
 - `requiresConfirmation`: whether a person must confirm before it applies.
-- Per operation: `ref`, `operationId`, `summary`, `risk`, `outcome` (`Ready`, `Blocked` or `Deferred`), `blockers`, `deferred` (checks that wait for an earlier operation's result and run at apply), `permissions`, `targets`, `riskReasons`, `diff` and `completeness` (`Generic`, or `Rich` when the operation's own checks ran too, with the findings in `rich`).
+- Per operation: `ref`, `operationId`, `summary`, `risk`, `outcome` (`Ready`, `Blocked` or `Deferred`), `blockers`, `deferred` (checks that wait for an earlier operation's result and run at apply), `permissions`, `targets`, `riskReasons`, `diff`, `details` (what the operation will do, one line each, for the user to read; a publish lists the project, steps, release and deployment) and `completeness` (`Generic`, or `Rich` when the operation's own checks ran too, with the findings in `rich`).
+- `secretsNeeded`: secrets a person must enter before the plan can apply; then there is `previewAgainWith` instead of `applyWith` (see Secrets below).
 - `applyWith`: the exact arguments for `squid_apply_plan`.
 
-Present it as a short list: what each operation does, where, the risk and why. Include the diff for updates and deletes; secret fields show only as set.
+Present it as a short list: what each operation does, where, the risk and why. Include every `details` line, and the diff for updates and deletes; secret fields show only as set.
 
 ## Apply
 
@@ -57,4 +58,23 @@ The result's `data` has `planId`, `status` and `operations` (each with `ref`, `o
 - `PartiallyApplied`: say which operations applied, which failed and which did not run (`NotRun`). What ran stays applied.
 - `Failed`: the first operation failed; nothing was applied. Explain its `errors`.
 - `Interrupted`: the call was cut off; what ran stays applied. Resume as above.
-- Deployments: poll `squid_get_task` with the `taskId`, then read `squid_get_task_log` if it does not succeed.
+- Deployments and publishes: follow the `taskId` with `squid_wait_task` (SKILL.md section 8).
+
+## Secrets
+
+A secret never passes through you. Put a marker where the value goes, and a person enters the value on Squid's own page.
+
+- `{"$secret": "new", "label": "<what it is>", "purpose": "<why it is needed>"}`: asks a person for it. `label` and `purpose` are what they see; write them for a person ("Production database password", "the app connects to its database with it").
+- `{"$secret": "generate"}`: Squid makes a strong value up; nobody is asked.
+- `{"$secret": "<slotId>"}`: the value a person entered in that slot. Use it only as `previewAgainWith` gives it.
+
+Only a secret field of the body takes a marker: `squid_describe_operation` marks them; a sensitive variable's `value` is one, and so is a step property whose key `squid_describe_step_type` marks `secret`. A lone `#{Variable}` reference is allowed in any secret field. A marker anywhere else, or in a route value, is a `SecretNotAllowed` blocker. A value you wrote out in a secret field is a `SecretInPlainArgument` blocker; one that looks like a key or token in any argument is refused before anything is sent.
+
+When the preview has `secretsNeeded` (`slotId`, `label`, `path`, `url`), nothing can apply yet:
+
+1. **The harness can open a page for the user.** The server sends the user to each page during the preview call, once per secret. When they finish, the preview runs again by itself and answers the new plan.
+2. **Otherwise.** The result has `previewAgainWith` and no `applyWith`. Tell the user to open each `url` (or, when the result's `warning` says links are only paths, to open that path in Squid in their browser), sign in, and enter the value there. Do not ask them for the value. When they say they did, call `squid_preview_plan` with `previewAgainWith` exactly as given. A secret still missing comes back in `secretsNeeded`.
+
+A slot lives minutes, belongs to the user who asked for it and fills one field only. A plan's token never outlives a slot it uses. If a slot expired or was used (`SecretSlotUnavailable`), put a `new` marker back in its place and preview again. Each user has a limit of secrets waiting to be entered (`SecretSlotLimitReached`): ask them to enter the ones open, or wait for them to expire.
+
+After the apply, the value is in Squid and the slot is gone. Reads show it as `********`; results, diffs and replays never show it.
