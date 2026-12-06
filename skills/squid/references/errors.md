@@ -8,7 +8,8 @@ A failed tool call is an error result. Its structured content is Squid's error e
 - `fieldErrors`: per-field validation messages (`field`, `message`).
 - `missingPermission` and `suggestedRoles`: for permission errors.
 - `data`: extra detail; for `ConfirmationRequired`, the plan to confirm.
-- `nextStep`: what to do now. It comes from the server you are talking to; when it and this table disagree, follow `nextStep`.
+- `nextStep`: what to do now. Every failure has one. Read it first and follow it; it comes from the server you are talking to, so when it and this table disagree, follow `nextStep`.
+- `path`: on each field error, the camelCase JSON pointer of the field in what you sent (`/step/actions/0/name`). Use it to find the field; `field` is the server's own name for it.
 
 | errorKind (code) | What to do |
 | --- | --- |
@@ -28,7 +29,7 @@ A failed tool call is an error result. Its structured content is Squid's error e
 | `SecretInPlainArgument` (400) | A secret was written out in an argument; nothing was sent. Do not send it again: put a `{"$secret": "new", …}` marker in the secret field instead. If it was a real secret, tell the user to rotate it. |
 | `SecretSlotClosed`, `SecretSlotLimitReached` (409) | The slot was already filled or used, or the user has too many secrets waiting. Ask for a new slot once they entered or let the open ones expire. |
 | `AmbiguousProperty` | A property is named twice in spellings that differ only by case. Name each property once, then call again. |
-| `UploadTicketExpired` (410), `UploadTicketUsed` (409), `UploadTicketInvalid` (403) | From the upload `curl`. Call `squid_prepare_package_upload` again (with a new `idempotencyKey` when the URL was used) and run the new `curl` at once. |
+| `UploadTicketExpired` (410), `UploadTicketUsed` (409), `UploadTicketInvalid` (403) | From the upload `curl` or page. Call `squid_prepare_package_upload` again (with a new `idempotencyKey` when the URL was used) and run the new `curl` at once, or send the user to the new `pageUrl`. |
 | `UploadSizeMismatch`, `UploadDigestMismatch` (400) | The file sent is not the one the ticket names. Measure the exact file again, ask for a new URL with its size and SHA-256, and upload that file. |
 | Permission (403 with `missingPermission`) | Tell the user the key's user lacks that permission and which roles grant it. Do not retry. |
 | Validation (400 or 422 with `fieldErrors`) | Fix the named fields, using `squid_describe_operation` for the schema, and call again. |
@@ -38,7 +39,7 @@ A failed tool call is an error result. Its structured content is Squid's error e
 
 ## Preview blockers
 
-A preview that succeeds can still block an operation. Each blocker has a `code`, often a `field` and a `message`. An apply refused for the same reason fails with the code as its `errorKind`.
+A preview that succeeds can still block an operation. Each blocker has a `code`, a `message` and often a `field` and its `path`; the preview's `nextStep` says what to do about each code. An apply refused for the same reason fails with the code as its `errorKind`.
 
 | Blocker `code` | What to do |
 | --- | --- |
@@ -60,6 +61,8 @@ A preview that succeeds can still block an operation. Each blocker has a `code`,
 | `DeploymentBlocked` | Squid would refuse the deployment; explain the message to the user. |
 | `PermissionDenied`, `HumanOnlyOperation`, `AiAgentWritesDisabled` and other agent-gate codes | As the error of the same name above. |
 | `UnknownOperation`, `OperationNotPlannable`, `InvalidBody`, `MissingRouteValue` | As the error of the same name above. |
+| `InvalidReference` | A `$ref` must name an earlier operation's `ref` and a `path` into its answer (`dataSchema`). Fix it and preview again. |
+| `UnresolvedReference` | Nothing to fix: the field waits for an earlier operation's result and is checked at apply. |
 | `NotFound`, `Conflict` | Check the id; read the state again before you retry. |
 | `PreviewFailed`, `Rejected` | The operation's checks could not run or refused it. Report the message; do not retry blindly. |
 

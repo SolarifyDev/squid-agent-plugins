@@ -8,7 +8,7 @@
 - `operationId`: from `squid_search_operations` (`kind` `change`, `how` `preview_plan`).
 - `routeValues` and `body`: shaped as `squid_describe_operation` shows.
 
-A later operation can use an earlier one's result: put `{ "$ref": "<ref>", "path": "<JSON pointer>" }` in place of a route value or body value, for example `{ "$ref": "project", "path": "/id" }` for the id of the project an earlier operation creates. Operations apply in order.
+A later operation can use an earlier one's result: put `{"$ref": "<ref>", "path": "<JSON pointer>"}` in place of a route value or body value. `ref` names an earlier operation of the same plan; `path` points into that operation's answer data, as the `dataSchema` of `squid_describe_operation` shows it: `{"$ref": "project", "path": "/id"}` for the id of a project an earlier operation creates, `/deploymentProcessId` for its process. Operations apply in order. A field holding a reference is checked when the plan applies (`deferred`, code `UnresolvedReference`); a reference to a later or unknown operation is an `InvalidReference` blocker.
 
 The curated `squid_plan_*` tools build a one-operation plan for you (its `ref` is `op`). They take the operation's own input, plus `spaceId`.
 
@@ -68,7 +68,7 @@ A secret never passes through you. Put a marker where the value goes, and a pers
 - `{"$secret": "generate"}`: Squid makes a strong value up; nobody is asked.
 - `{"$secret": "<slotId>"}`: the value a person entered in that slot. Use it only as `previewAgainWith` gives it.
 
-Only a secret field of the body takes a marker: `squid_describe_operation` marks them, and a sensitive variable's `value` is one. A marker anywhere else, or in a route value, is a `SecretNotAllowed` blocker. A value you wrote out in a secret field is a `SecretInPlainArgument` blocker; one that looks like a key or token in any argument is refused before anything is sent.
+Only a secret field of the body takes a marker: `squid_describe_operation` marks them; a sensitive variable's `value` is one, and so is a step property whose key `squid_describe_step_type` marks `secret`. A lone `#{Variable}` reference is allowed in any secret field. A marker anywhere else, or in a route value, is a `SecretNotAllowed` blocker. A value you wrote out in a secret field is a `SecretInPlainArgument` blocker; one that looks like a key or token in any argument is refused before anything is sent.
 
 When the preview has `secretsNeeded` (`slotId`, `label`, `path`, `url`), nothing can apply yet:
 
@@ -77,4 +77,4 @@ When the preview has `secretsNeeded` (`slotId`, `label`, `path`, `url`), nothing
 
 A slot lives minutes, belongs to the user who asked for it and fills one field only. A plan's token never outlives a slot it uses. If a slot expired or was used (`SecretSlotUnavailable`), put a `new` marker back in its place and preview again. Each user has a limit of secrets waiting to be entered (`SecretSlotLimitReached`): ask them to enter the ones open, or wait for them to expire.
 
-After the apply, the value is in Squid and the slot is gone. Results, diffs and replays never show it.
+After the apply, the value is in Squid and the slot is gone. Reads show it as `********`; results, diffs and replays never show it.

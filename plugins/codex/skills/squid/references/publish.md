@@ -5,7 +5,7 @@ Publishing takes a build from the user's machine to a running deployment in one 
 | Stage | Say | Calls |
 | --- | --- | --- |
 | Build | "Building the package…" | the project's own build, then the archive |
-| Upload | "Uploading…" | `squid_prepare_package_upload`, then the `curl` |
+| Upload | "Uploading…" | `squid_prepare_package_upload`, then the `curl` or the upload page |
 | Process | "Processing… detecting steps…" | `squid_recommend_recipes` |
 | Plan | what it will create | `squid_plan_publish` |
 | Deploy | "Creating deployment…" | `squid_apply_plan` |
@@ -16,17 +16,17 @@ Publishing takes a build from the user's machine to a running deployment in one 
 
 - Build with the repository's own tooling. Package the output as one `.zip` or `.tar.gz`; include a `Dockerfile`, `index.html`, `package.json` or `squid.yaml` at its root when the app has one, since detection reads them.
 - Get the exact size in bytes and the SHA-256 of that file from the shell (`wc -c`, `sha256sum` or `shasum -a 256`). Do not estimate either.
-- Choose a `packageId`: the app's name, the same for every later version. Pass `version` when the build has one; without it Squid takes the next version by the package's version rule.
+- Choose a `packageId`: the app's name, the same for every later version. Pass `version` (the build's own, or one you choose); without it Squid takes the next version by the package's version rule, and only the upload's answer tells you which.
 
 ## 2. Upload
 
 1. `squid_prepare_package_upload` with `packageId`, `version` (optional), `sizeBytes` and `sha256`, plus `spaceId` when needed. It is a direct Low-risk call: it stores nothing and needs no confirmation.
-2. It answers `uploadUrl`, `curl` and `expiresAt` (minutes away), and sometimes a `warning`. Run `curl` exactly as given, with `<file>` replaced by the artifact's path, before `expiresAt`. Do not rewrite the command or send the URL anywhere else; it is single use and lets anyone holding it store that one file.
+2. It answers `uploadUrl`, `curl`, `pageUrl` and `expiresAt` (minutes away), and sometimes a `warning`. Follow its `nextStep`. With a shell, run `curl` exactly as given, with `<file>` replaced by the artifact's path, before `expiresAt`. Do not rewrite the command or send the URL anywhere else; it is single use and lets anyone holding it store that one file.
 3. The `curl` answer is the stored package: read its `packageId` and `version`. A refused upload prints Squid's error with an `errorKind` (see errors.md): fix the cause, then ask for a new URL.
 4. Calling `squid_prepare_package_upload` again with the same arguments answers the same URL while it lives. For a new URL after one was used, pass a new `idempotencyKey`.
 5. If there is a `warning` that the URL may not reach Squid, tell the user, and that an administrator can set Squid's external URL.
 
-The harness has no shell: tell the user to upload the file in Squid themselves, then go on from step 3 with the package id and version they give.
+Without a shell: tell the user where the artifact is and ask them to open `pageUrl` (when the `warning` says it is only a path, to open that path in Squid in their browser) and choose that exact file before `expiresAt`. When they say it uploaded, go on with the `packageId` and `version` you asked the ticket for. If the upload page refused the file, ask for a new ticket.
 
 ## 3. Detect
 
