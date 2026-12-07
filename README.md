@@ -324,7 +324,7 @@ Config formats were checked against each harness's official documentation (and, 
 
 ## Compatibility
 
-Tested combinations of harness, harness version and Squid version will be listed here. Run the scenarios in [`testing/scenarios.md`](testing/scenarios.md) to add a row.
+Tested combinations of harness, harness version and Squid version will be listed here.
 
 | Harness          | Harness version | Squid version | Confirmation path |
 |------------------|-----------------|---------------|-------------------|
