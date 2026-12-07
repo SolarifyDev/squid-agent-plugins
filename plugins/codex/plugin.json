@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "squid",
+  "version": "0.1.0",
+  "description": "The Squid skill for Codex. Add the Squid MCP server to config.toml (see the README).",
+  "author": {
+    "name": "SolarifyDev",
+    "url": "https://github.com/SolarifyDev"
+  },
+  "homepage": "https://github.com/SolarifyDev/squid-agent-plugins",
+  "repository": "https://github.com/SolarifyDev/squid-agent-plugins",
+  "license": "MIT",
+  "keywords": [
+    "squid",
+    "deployment",
+    "mcp",
+    "skills"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Squid",
+        "shortDescription": "Deploy and manage applications on a Squid server",
+        "developerName": "SolarifyDev",
+        "category": "Coding",
+        "websiteURL": "https://github.com/SolarifyDev/squid-agent-plugins"
+      }
+    }
+  }
+}

@@ -13,6 +13,7 @@ type Header = { name: string; envVar: string };
 type Server = { name: string; url: string; headers: Header[] };
 type Context = { template: ServerTemplate; pkg: PackageInfo; server: Server; instances: Server[] };
 type Output = [file: string, content: string];
+type Harness = { title: string; install: string; skill: string; section: string };
 type Section = { marker: string; render: (ctx: Context) => string };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -23,7 +24,7 @@ const codexPluginDir = "plugins/codex";
 const codexCategory = "Coding";
 
 // Directories whose every file is generated: a file there that the generator no longer writes is stale.
-const managedDirs = ["templates", `${codexPluginDir}/skills`];
+const managedDirs = ["templates", codexPluginDir];
 
 // ── Source ───────────────────────────────────────────────────────────
 
@@ -116,7 +117,31 @@ function envVarList(server: Server): string {
   return server.headers.map((h) => `\`${h.envVar}\``).join(", ");
 }
 
+function fence(language: string, body: string): string {
+  return `\`\`\`${language}\n${body}${body.endsWith("\n") ? "" : "\n"}\`\`\`\n`;
+}
+
+// Every plain-config snippet lives at templates/<harness>.<ext>, one file per harness.
+function templatePath(harness: string, extension: string): string {
+  return `templates/${harness}.${extension}`;
+}
+
+function templateLink(file: string): string {
+  return `[\`${file}\`](${file})`;
+}
+
+function skillFolder(root: string): string {
+  return `\`${root}/squid\``;
+}
+
+// Said wherever a harness documents headers but not variable expansion inside them.
+function unverifiedExpansion(harness: string, server: Server): string {
+  return `Unverified: ${harness} documents headers but not variable expansion in them. If Squid answers 401, ${envVarList(server)} was sent as literal text; report it rather than pasting the key into the file.`;
+}
+
 // ── Claude Code ──────────────────────────────────────────────────────
+
+const claudeCodeTemplate = templatePath("claude-code", "json");
 
 function claudeCodeEntry(server: Server): Record<string, unknown> {
   return { type: "http", url: server.url, headers: headersWith(server, (v) => `\${${v}}`) };
@@ -157,29 +182,27 @@ function claudeCodeOutputs(ctx: Context): Output[] {
   return [
     [".claude-plugin/plugin.json", claudePluginManifest(ctx)],
     [".claude-plugin/marketplace.json", claudeMarketplace(ctx)],
-    ["templates/claude-code-mcp.json", claudeCodeMcp([ctx.server])]
+    [claudeCodeTemplate, claudeCodeMcp([ctx.server])]
   ];
 }
 
-function claudeCodeSection(ctx: Context): string {
+function claudeCodeHarness(ctx: Context): Harness {
   const slug = repoSlug(ctx.pkg);
   const name = ctx.template.name;
   const addJson = `claude mcp add-json ${name} '${JSON.stringify(claudeCodeEntry(ctx.server))}'`;
-  return `### Claude Code
+  const section = `${fence("text", `/plugin marketplace add ${slug}\n/plugin install ${name}@${name}`)}
+The plugin asks for the URL and key (the key goes to the system keychain) and brings the server and the skill. From a shell: \`claude plugin marketplace add ${slug}\`, then \`claude plugin install ${name}@${name}\`.
 
-Install the plugin. It asks for the Squid URL and API key and keeps the key in the system keychain, not in \`settings.json\`. The plugin brings the MCP server and the \`${name}\` skill.
+Without the plugin, add the server (the single quotes keep \`\${${ctx.server.headers[0].envVar}}\` for Claude Code to expand at connect time) or commit ${templateLink(claudeCodeTemplate)} as \`.mcp.json\`, and copy the skill to ${skillFolder("~/.claude/skills")}:
 
-${fence("text", `/plugin marketplace add ${slug}\n/plugin install ${name}@${name}`)}
-From a shell: \`claude plugin marketplace add ${slug}\`, then \`claude plugin install ${name}@${name}\`.
-
-Without the plugin, add the server yourself (the single quotes keep \`\${${ctx.server.headers[0].envVar}}\` for Claude Code to read at connect time) and copy the skill as described in [Skill without a plugin](#skill-without-a-plugin):
-
-${fence("sh", addJson)}
-For a project-scoped server, commit [\`templates/claude-code-mcp.json\`](templates/claude-code-mcp.json) as \`.mcp.json\`.
-`;
+${fence("sh", addJson)}`;
+  return { title: "Claude Code", install: `Plugin: \`/plugin install ${name}@${name}\``, skill: "In the plugin", section };
 }
 
 // ── Codex ────────────────────────────────────────────────────────────
+
+const codexTemplate = templatePath("codex", "toml");
+const agentPluginsSchema = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 
 function codexToml(servers: Server[]): string {
   return servers.map((server) => `[mcp_servers.${tomlKey(server.name)}]\nurl = "${server.url}"\nenv_http_headers = { ${server.headers.map((h) => `"${h.name}" = "${h.envVar}"`).join(", ")} }\n`).join("\n");
@@ -189,12 +212,13 @@ function tomlKey(name: string): string {
   return /^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name);
 }
 
+// A portable Agent Plugins manifest at the plugin root, OpenAI presentation under extensions["com.openai"]; skills come from the root skills/.
 // Codex plugin MCP files take a fixed url with no variable expansion and no per-user override, so a packaged server could only ever
 // point at one address. The Codex plugin therefore carries the skill only; the server goes in config.toml, where the user sets the URL.
 function codexPluginManifest({ template, pkg }: Context): string {
   const interfaceFields = { displayName: "Squid", shortDescription: "Deploy and manage applications on a Squid server", developerName: pkg.author.name, category: codexCategory, websiteURL: pkg.homepage };
   const description = "The Squid skill for Codex. Add the Squid MCP server to config.toml (see the README).";
-  return json({ name: template.name, version: pkg.version, description, keywords: pkg.keywords, skills: "./skills/", interface: interfaceFields });
+  return json({ $schema: agentPluginsSchema, name: template.name, version: pkg.version, description, author: pkg.author, homepage: pkg.homepage, repository: pkg.repository, license: pkg.license, keywords: pkg.keywords, extensions: { "com.openai": { interface: interfaceFields } } });
 }
 
 function codexMarketplace({ template }: Context): string {
@@ -209,65 +233,50 @@ function skillCopies(destination: string): Output[] {
 
 function codexOutputs(ctx: Context): Output[] {
   return [
-    [`${codexPluginDir}/.codex-plugin/plugin.json`, codexPluginManifest(ctx)],
+    [`${codexPluginDir}/plugin.json`, codexPluginManifest(ctx)],
     [".agents/plugins/marketplace.json", codexMarketplace(ctx)],
     ...skillCopies(codexPluginDir),
-    ["templates/codex-config.toml", codexToml([ctx.server])]
+    [codexTemplate, codexToml([ctx.server])]
   ];
 }
 
-function codexSection(ctx: Context): string {
+function codexHarness(ctx: Context): Harness {
   const slug = repoSlug(ctx.pkg);
   const name = ctx.template.name;
-  const bearer = ctx.server.headers[0].envVar;
-  return `### Codex CLI / IDE
-
-Add the server to \`~/.codex/config.toml\` (or \`.codex/config.toml\` in a trusted project). Source: [\`templates/codex-config.toml\`](templates/codex-config.toml).
+  const section = `Add to \`~/.codex/config.toml\` (or \`.codex/config.toml\` in a trusted project), from ${templateLink(codexTemplate)}:
 
 ${fence("toml", codexToml([ctx.server]))}
-Or from a shell, sending the key as \`Authorization: Bearer\` (Squid accepts both):
-
-${fence("sh", `codex mcp add ${name} --url ${ctx.server.url} --bearer-token-env-var ${bearer}`)}
-Then install the skill as a Codex plugin:
+Or \`codex mcp add ${name} --url ${ctx.server.url} --bearer-token-env-var ${ctx.server.headers[0].envVar}\` (sends the key as \`Authorization: Bearer\`). Then the skill:
 
 ${fence("sh", `codex plugin marketplace add ${slug}\ncodex plugin add ${name}@${name}`)}
-The Codex plugin carries only the skill. Codex reads a plugin's MCP server with a fixed URL and no variable expansion, so it could not point at your server; the server entry above stays in \`config.toml\`. Without the plugin, copy the skill into \`~/.agents/skills/squid/\` as described in [Skill without a plugin](#skill-without-a-plugin).
+The Codex plugin carries only the skill: Codex reads a plugin's MCP server with a fixed URL, so the server stays in \`config.toml\`.
 `;
+  return { title: "Codex", install: templateLink(codexTemplate), skill: `Plugin \`${name}@${name}\`, or ${skillFolder("~/.agents/skills")}`, section };
 }
 
 // ── VS Code / Copilot ────────────────────────────────────────────────
 
 // The mcpServers format (workspace .mcp.json, ~/.copilot/mcp-config.json) has the same shape and ${VAR} syntax as Claude Code.
+// .vscode/mcp.json (the "servers" format) belongs to VS Code's deprecated Local harness, so it is not offered.
+const copilotTemplate = templatePath("copilot", "json");
 const copilotMcp = claudeCodeMcp;
 
-function vscodeInputId(envVar: string): string {
-  return envVar.toLowerCase();
+function copilotOutputs(ctx: Context): Output[] {
+  return [[copilotTemplate, copilotMcp([ctx.server])]];
 }
 
-function vscodeEditorMcp(servers: Server[]): string {
-  const inputs = servers.flatMap((server) => server.headers.map((h) => ({ type: "promptString", id: vscodeInputId(h.envVar), description: `${h.name} for ${server.name}`, password: true })));
-  return json({ inputs, servers: byName(servers, (server) => ({ type: "http", url: server.url, headers: headersWith(server, (v) => `\${input:${vscodeInputId(v)}}`) })) });
-}
-
-function vscodeOutputs(ctx: Context): Output[] {
-  return [
-    ["templates/copilot-mcp.json", copilotMcp([ctx.server])],
-    ["templates/vscode-mcp.json", vscodeEditorMcp([ctx.server])]
-  ];
-}
-
-function vscodeSection(ctx: Context): string {
-  return `### VS Code / Copilot
-
-User-wide in \`~/.copilot/mcp-config.json\` (read by VS Code and the Copilot CLI), or in a workspace \`.mcp.json\`. Source: [\`templates/copilot-mcp.json\`](templates/copilot-mcp.json).
+function copilotHarness(ctx: Context): Harness {
+  const section = `Add to \`~/.copilot/mcp-config.json\` (VS Code and the Copilot CLI) or a workspace \`.mcp.json\`, from ${templateLink(copilotTemplate)}:
 
 ${fence("json", copilotMcp([ctx.server]))}
-Or use the editor format, \`.vscode/mcp.json\`, where VS Code prompts for the key once and keeps it in its secret storage. Source: [\`templates/vscode-mcp.json\`](templates/vscode-mcp.json).
-
-${fence("json", vscodeEditorMcp([ctx.server]))}`;
+Skill: copy to ${skillFolder("~/.copilot/skills")} or \`.github/skills/squid\`. Unverified: the Copilot CLI expanding \`\${VAR}\` inside \`headers\`. VS Code's \`.vscode/mcp.json\` (\`servers\` format) belongs to its deprecated Local harness; use the files above.
+`;
+  return { title: "VS Code / Copilot", install: templateLink(copilotTemplate), skill: skillFolder("~/.copilot/skills"), section };
 }
 
 // ── Cursor ───────────────────────────────────────────────────────────
+
+const cursorTemplate = templatePath("cursor", "json");
 
 function cursorEntry(server: Server): Record<string, unknown> {
   return { url: server.url, headers: headersWith(server, (v) => `\${env:${v}}`) };
@@ -283,17 +292,37 @@ function cursorDeeplink(server: Server): string {
 }
 
 function cursorOutputs(ctx: Context): Output[] {
-  return [["templates/cursor-mcp.json", cursorMcp([ctx.server])]];
+  return [[cursorTemplate, cursorMcp([ctx.server])]];
 }
 
-function cursorSection(ctx: Context): string {
-  return `### Cursor
-
-\`.cursor/mcp.json\` or \`~/.cursor/mcp.json\`. Source: [\`templates/cursor-mcp.json\`](templates/cursor-mcp.json).
+function cursorHarness(ctx: Context): Harness {
+  const section = `[Add to Cursor](${cursorDeeplink(ctx.server)}), or add to \`~/.cursor/mcp.json\` or \`.cursor/mcp.json\` from ${templateLink(cursorTemplate)}:
 
 ${fence("json", cursorMcp([ctx.server]))}
-One-click install: [Add to Cursor](${cursorDeeplink(ctx.server)})
+Skill: copy to ${skillFolder("~/.cursor/skills")} or ${skillFolder("~/.agents/skills")}.
 `;
+  return { title: "Cursor", install: `[Add to Cursor](${cursorDeeplink(ctx.server)}) or ${templateLink(cursorTemplate)}`, skill: skillFolder("~/.cursor/skills"), section };
+}
+
+// ── Antigravity ──────────────────────────────────────────────────────
+
+const antigravityTemplate = templatePath("antigravity", "json");
+
+function antigravityConfig(servers: Server[]): string {
+  return json({ mcpServers: byName(servers, (server) => ({ serverUrl: server.url, headers: headersWith(server, (v) => `\${${v}}`) })) });
+}
+
+function antigravityOutputs(ctx: Context): Output[] {
+  return [[antigravityTemplate, antigravityConfig([ctx.server])]];
+}
+
+function antigravityHarness(ctx: Context): Harness {
+  const section = `Add to \`~/.gemini/config/mcp_config.json\` (all workspaces) or \`.agents/mcp_config.json\` (one workspace), from ${templateLink(antigravityTemplate)}. Antigravity uses \`serverUrl\` and only Streamable HTTP.
+
+${fence("json", antigravityConfig([ctx.server]))}
+Skill: copy to ${skillFolder("~/.gemini/config/skills")} or \`.agents/skills/squid\`. ${unverifiedExpansion("Antigravity", ctx.server)}
+`;
+  return { title: "Antigravity", install: templateLink(antigravityTemplate), skill: skillFolder("~/.gemini/config/skills"), section };
 }
 
 // ── Gemini CLI ───────────────────────────────────────────────────────
@@ -313,22 +342,44 @@ function geminiOutputs(ctx: Context): Output[] {
   return [["gemini-extension.json", geminiExtension(ctx)]];
 }
 
-function geminiSection(ctx: Context): string {
+function geminiHarness(ctx: Context): Harness {
   const header = ctx.server.headers[0];
   const name = ctx.template.name;
-  return `### Gemini CLI
-
-Install the extension. It asks for the Squid URL and API key (the key goes to the system keychain) and brings the MCP server and the \`${name}\` skill.
-
-${fence("sh", `gemini extensions install ${ctx.pkg.homepage}`)}
-Without the extension (the single quotes keep \`\${${header.envVar}}\` for Gemini CLI to resolve when it loads its settings):
+  const section = `${fence("sh", `gemini extensions install ${ctx.pkg.homepage}`)}
+The extension asks for the URL and key (the key goes to the system keychain) and brings the server and the skill. Without the extension, add the server (the single quotes keep \`\${${header.envVar}}\` for Gemini CLI to expand) and copy the skill to ${skillFolder("~/.agents/skills")}:
 
 ${fence("sh", `gemini mcp add --scope user --transport http --header '${header.name}: \${${header.envVar}}' ${name} ${ctx.server.url}`)}
-Google stopped serving Gemini CLI to Google AI Pro, Ultra and free individual accounts on June 18, 2026; it still runs with a paid Gemini API key ([announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)). Its successor is [Antigravity](https://antigravity.google/docs/mcp).
+MCP servers stay disabled in folders Gemini CLI does not trust. Google stopped serving Gemini CLI to Google AI Pro, Ultra and free individual accounts on June 18, 2026; it still runs with a paid Gemini API key ([announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)).
 `;
+  return { title: "Gemini CLI", install: `Extension: \`gemini extensions install ${ctx.pkg.homepage}\``, skill: "In the extension", section };
 }
 
-// ── Other harnesses ──────────────────────────────────────────────────
+// ── OpenCode ─────────────────────────────────────────────────────────
+
+const opencodeTemplate = templatePath("opencode", "json");
+
+function opencodeConfig(servers: Server[]): string {
+  const entry = (server: Server) => ({ type: "remote", url: server.url, oauth: false, headers: headersWith(server, (v) => `{env:${v}}`) });
+  return json({ $schema: "https://opencode.ai/config.json", mcp: { servers: byName(servers, entry) } });
+}
+
+function opencodeOutputs(ctx: Context): Output[] {
+  return [[opencodeTemplate, opencodeConfig([ctx.server])]];
+}
+
+function opencodeHarness(ctx: Context): Harness {
+  const header = ctx.server.headers[0];
+  const section = `Add to \`opencode.json\` in the project or \`~/.config/opencode/opencode.json\`, from ${templateLink(opencodeTemplate)}. \`oauth: false\` stops OpenCode trying OAuth against an API-key server.
+
+${fence("json", opencodeConfig([ctx.server]))}
+Or \`opencode mcp add ${ctx.server.name} --url ${ctx.server.url} --header '${header.name}={env:${header.envVar}}'\`, then add \`"oauth": false\` to the entry. Skill: copy to ${skillFolder("~/.agents/skills")}.
+`;
+  return { title: "OpenCode", install: templateLink(opencodeTemplate), skill: skillFolder("~/.agents/skills"), section };
+}
+
+// ── Goose ────────────────────────────────────────────────────────────
+
+const gooseTemplate = templatePath("goose", "yaml");
 
 function yamlString(value: string): string {
   return JSON.stringify(value);
@@ -338,116 +389,103 @@ function yamlHeaders(server: Server, indent: string, reference: (envVar: string)
   return server.headers.map((h) => `${indent}${yamlString(h.name)}: ${yamlString(reference(h.envVar))}\n`).join("");
 }
 
-function opencodeConfig(servers: Server[]): string {
-  const entry = (server: Server) => ({ type: "remote", url: server.url, oauth: false, headers: headersWith(server, (v) => `{env:${v}}`) });
-  return json({ $schema: "https://opencode.ai/config.json", mcp: { servers: byName(servers, entry) } });
-}
-
 function gooseConfig(servers: Server[]): string {
   const entry = (server: Server) => `  ${server.name}:\n    enabled: true\n    type: streamable_http\n    name: ${server.name}\n    uri: ${yamlString(server.url)}\n    headers:\n${yamlHeaders(server, "      ", (v) => `\${${v}}`)}    timeout: 300\n`;
   return `extensions:\n${servers.map(entry).join("")}`;
 }
 
+function gooseOutputs(ctx: Context): Output[] {
+  return [[gooseTemplate, gooseConfig([ctx.server])]];
+}
+
+function gooseHarness(ctx: Context): Harness {
+  const section = `Add under \`extensions:\` in \`~/.config/goose/config.yaml\` from ${templateLink(gooseTemplate)}, or run \`goose configure\` and add a remote extension (Streamable HTTP).
+
+${fence("yaml", gooseConfig([ctx.server]))}
+Skill: copy to ${skillFolder("~/.agents/skills")}. ${unverifiedExpansion("Goose", ctx.server)}
+`;
+  return { title: "Goose", install: templateLink(gooseTemplate), skill: skillFolder("~/.agents/skills"), section };
+}
+
+// ── Cline ────────────────────────────────────────────────────────────
+
+const clineTemplate = templatePath("cline", "json");
+
 function clineSettings(servers: Server[]): string {
   return json({ mcpServers: byName(servers, (server) => ({ type: "streamableHttp", url: server.url, headers: headersWith(server, (v) => `\${${v}}`), disabled: false, autoApprove: [] })) });
 }
+
+function clineOutputs(ctx: Context): Output[] {
+  return [[clineTemplate, clineSettings([ctx.server])]];
+}
+
+function clineHarness(ctx: Context): Harness {
+  const section = `In Cline open MCP Servers, then Configure MCP Servers, and add the entry from ${templateLink(clineTemplate)} to \`cline_mcp_settings.json\` (Cline CLI: \`~/.cline/data/settings/cline_mcp_settings.json\`). Keep \`"type": "streamableHttp"\`; without it Cline uses legacy SSE.
+
+${fence("json", clineSettings([ctx.server]))}
+Skill: copy to ${skillFolder("~/.cline/skills")}. ${unverifiedExpansion("Cline", ctx.server)}
+`;
+  return { title: "Cline", install: templateLink(clineTemplate), skill: skillFolder("~/.cline/skills"), section };
+}
+
+// ── Continue ─────────────────────────────────────────────────────────
+
+const continueTemplate = templatePath("continue", "yaml");
 
 function continueBlock(servers: Server[]): string {
   const entry = (server: Server) => `  - name: ${server.name}\n    type: streamable-http\n    url: ${yamlString(server.url)}\n    requestOptions:\n      headers:\n${yamlHeaders(server, "        ", (v) => `\${{ secrets.${v} }}`)}`;
   return `name: Squid\nversion: 0.0.1\nschema: v1\nmcpServers:\n${servers.map(entry).join("")}`;
 }
 
-function antigravityConfig(servers: Server[]): string {
-  return json({ mcpServers: byName(servers, (server) => ({ serverUrl: server.url, headers: headersWith(server, (v) => `\${${v}}`) })) });
+function continueOutputs(ctx: Context): Output[] {
+  return [[continueTemplate, continueBlock([ctx.server])]];
 }
 
-function otherOutputs(ctx: Context): Output[] {
-  return [
-    ["templates/opencode.json", opencodeConfig([ctx.server])],
-    ["templates/goose-config.yaml", gooseConfig([ctx.server])],
-    ["templates/cline_mcp_settings.json", clineSettings([ctx.server])],
-    ["templates/continue-squid.yaml", continueBlock([ctx.server])],
-    ["templates/antigravity-mcp_config.json", antigravityConfig([ctx.server])]
-  ];
-}
-
-// Said wherever a harness documents headers but not variable expansion inside them.
-function unverifiedExpansion(harness: string, server: Server): string {
-  return `${harness} does not document variable expansion in header values, so whether it sends the value of ${envVarList(server)} or the literal text is unverified. If Squid answers 401, the text was sent as is; do not paste the key into the file instead, and please report it.`;
-}
-
-function opencodeSection(ctx: Context): string {
+function continueHarness(ctx: Context): Harness {
   const header = ctx.server.headers[0];
-  return `### OpenCode
-
-Add to \`opencode.json\` in the project or to \`~/.config/opencode/opencode.json\`. \`oauth: false\` stops OpenCode from trying OAuth against an API-key server. Source: [\`templates/opencode.json\`](templates/opencode.json).
-
-${fence("json", opencodeConfig([ctx.server]))}
-Or from a shell: \`opencode mcp add ${ctx.server.name} --url ${ctx.server.url} --header '${header.name}={env:${header.envVar}}'\`, then add \`"oauth": false\` to the entry.
-`;
-}
-
-function gooseSection(ctx: Context): string {
-  return `### Goose
-
-Add under \`extensions:\` in \`~/.config/goose/config.yaml\`, or run \`goose configure\` and choose a remote extension (Streamable HTTP). Source: [\`templates/goose-config.yaml\`](templates/goose-config.yaml).
-
-${fence("yaml", gooseConfig([ctx.server]))}
-${unverifiedExpansion("Goose", ctx.server)}
-`;
-}
-
-function clineSection(ctx: Context): string {
-  return `### Cline
-
-In Cline, open MCP Servers, then Configure MCP Servers, and add the entry to \`cline_mcp_settings.json\` (Cline CLI: \`~/.cline/data/settings/cline_mcp_settings.json\`). Keep \`"type": "streamableHttp"\`; without it Cline uses the legacy SSE transport. Source: [\`templates/cline_mcp_settings.json\`](templates/cline_mcp_settings.json).
-
-${fence("json", clineSettings([ctx.server]))}
-${unverifiedExpansion("Cline", ctx.server)}
-`;
-}
-
-function continueSection(ctx: Context): string {
-  const header = ctx.server.headers[0];
-  return `### Continue
-
-Save as \`.continue/mcpServers/squid.yaml\` in the workspace. Continue resolves \`\${{ secrets.${header.envVar} }}\` from a \`.env\` file (workspace root, \`.continue/.env\` or \`~/.continue/.env\`); only the Continue CLI also reads the shell environment. Keep that \`.env\` file out of version control. Source: [\`templates/continue-squid.yaml\`](templates/continue-squid.yaml).
+  const section = `Save ${templateLink(continueTemplate)} as \`.continue/mcpServers/squid.yaml\`. Continue reads \`\${{ secrets.${header.envVar} }}\` from a \`.env\` file (workspace root, \`.continue/.env\` or \`~/.continue/.env\`; only the Continue CLI also reads the shell environment); keep that file out of version control.
 
 ${fence("yaml", continueBlock([ctx.server]))}
-Continue documents \`requestOptions\` for \`streamable-http\` MCP servers and \`headers\` inside \`requestOptions\` for models; that the headers apply to MCP requests is unverified.
+No documented skills folder. Unverified: Continue documents \`requestOptions.headers\` for models, not explicitly for MCP servers.
 `;
-}
-
-function antigravitySection(ctx: Context): string {
-  return `### Antigravity
-
-Add to \`~/.gemini/config/mcp_config.json\` (all workspaces) or \`.agents/mcp_config.json\` (one workspace). Antigravity uses \`serverUrl\` and supports only Streamable HTTP. Source: [\`templates/antigravity-mcp_config.json\`](templates/antigravity-mcp_config.json).
-
-${fence("json", antigravityConfig([ctx.server]))}
-${unverifiedExpansion("Antigravity", ctx.server)}
-`;
+  return { title: "Continue", install: templateLink(continueTemplate), skill: "None documented", section };
 }
 
 // ── README sections ──────────────────────────────────────────────────
 
-function fence(language: string, body: string): string {
-  return `\`\`\`${language}\n${body}${body.endsWith("\n") ? "" : "\n"}\`\`\`\n`;
+// Lead with the most used harnesses; the table and the sections follow this order.
+const harnesses: ((ctx: Context) => Harness)[] = [claudeCodeHarness, codexHarness, copilotHarness, cursorHarness, antigravityHarness, geminiHarness, opencodeHarness, gooseHarness, clineHarness, continueHarness];
+
+// GitHub's heading anchor: lowercase, punctuation dropped, each space a hyphen ("VS Code / Copilot" → "vs-code--copilot").
+function anchor(title: string): string {
+  return title.toLowerCase().replace(/[^a-z0-9 -]/g, "").replace(/ /g, "-");
+}
+
+function harnessTable(rendered: Harness[]): string {
+  const rows = rendered.map((h) => `| [${h.title}](#${anchor(h.title)}) | ${h.install} | ${h.skill} |`);
+  return ["| Harness | Install | Skill |", "| --- | --- | --- |", ...rows].join("\n") + "\n";
+}
+
+function skillByHand(ctx: Context): string {
+  return `To add the skill by hand, copy the folder into the path the table names:
+
+${fence("sh", `git clone --depth 1 ${ctx.pkg.repository}\ncp -R squid-agent-plugins/skills/squid ~/.agents/skills/squid`)}`;
 }
 
 function installSection(ctx: Context): string {
-  const intro = `Each snippet points at \`${ctx.server.url}\` and reads the key from ${envVarList(ctx.server)}. Replace the URL for a remote server.\n`;
-  return [intro, claudeCodeSection(ctx), codexSection(ctx), vscodeSection(ctx), cursorSection(ctx), geminiSection(ctx), opencodeSection(ctx), gooseSection(ctx), clineSection(ctx), continueSection(ctx), antigravitySection(ctx)].join("\n");
+  const rendered = harnesses.map((harness) => harness(ctx));
+  const intro = `Snippets point at \`${ctx.server.url}\`; replace it with your \`${urlVariable(ctx.template)}\`. Each reads the key from ${envVarList(ctx.server)} at connect time.\n`;
+  const sections = rendered.map((h) => `### ${h.title}\n\n${h.section}`);
+  return [harnessTable(rendered), intro, skillByHand(ctx), ...sections].join("\n");
 }
 
 function multiInstanceSection(ctx: Context): string {
   const names = ctx.instances.map((s) => `\`${s.name}\``).join(" and ");
   const keys = ctx.instances.map(envVarList).join(" and ");
-  return `Add one server entry per Squid server, each with its own name, URL and key variable: here ${names}, reading ${keys}. The tool names are the same on every server; the harness shows which server each tool belongs to, and the skill confirms the server before any change.
-
-Claude Code (\`.mcp.json\`, or one \`claude mcp add-json\` per entry):
+  return `One entry per server, each with its own name, URL and key variable (here ${names}, reading ${keys}). Tool names are the same on every server; the harness shows which server a tool belongs to, and the skill confirms the server before any change. Claude Code and VS Code / Copilot:
 
 ${fence("json", claudeCodeMcp(ctx.instances))}
-VS Code / Copilot (\`mcpServers\` format) takes the same entries. Codex (\`~/.codex/config.toml\`):
+Codex:
 
 ${fence("toml", codexToml(ctx.instances))}`;
 }
@@ -473,7 +511,7 @@ function readmeOutput(ctx: Context): Output {
 // ── Output ───────────────────────────────────────────────────────────
 
 function buildOutputs(ctx: Context): Map<string, string> {
-  return new Map([...claudeCodeOutputs(ctx), ...codexOutputs(ctx), ...vscodeOutputs(ctx), ...cursorOutputs(ctx), ...geminiOutputs(ctx), ...otherOutputs(ctx), readmeOutput(ctx)]);
+  return new Map([...claudeCodeOutputs(ctx), ...codexOutputs(ctx), ...copilotOutputs(ctx), ...cursorOutputs(ctx), ...antigravityOutputs(ctx), ...geminiOutputs(ctx), ...opencodeOutputs(ctx), ...gooseOutputs(ctx), ...clineOutputs(ctx), ...continueOutputs(ctx), readmeOutput(ctx)]);
 }
 
 function ensureWellFormed(outputs: Map<string, string>): void {
