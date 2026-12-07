@@ -16,7 +16,7 @@ export SQUID_URL=http://localhost:5000
 export SQUID_API_KEY=<your AI agent key>
 ```
 
-Never put the key in a file. The configs below read it from `SQUID_API_KEY` (keep that name: some harnesses blank out credential-like names such as `ANTHROPIC_API_KEY` in headers); the Claude Code plugin and Gemini CLI extension ask for it and keep it in the system keychain.
+Never put the key in a harness's config file. The configs below read it from `SQUID_API_KEY` (keep that name: some harnesses blank out credential-like names such as `ANTHROPIC_API_KEY` in headers); the Claude Code plugin and Gemini CLI extension ask for it and keep it in the system keychain; the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key), for harnesses that cannot send the key themselves, keeps it in a credentials file only you can read.
 
 ## Pick your harness
 
@@ -27,14 +27,14 @@ Never put the key in a file. The configs below read it from `SQUID_API_KEY` (kee
 | [Codex](#codex) | [`templates/codex.toml`](templates/codex.toml) | Plugin `squid@squid`, or `~/.agents/skills/squid` |
 | [VS Code / Copilot](#vs-code--copilot) | [`templates/copilot.json`](templates/copilot.json) | `~/.copilot/skills/squid` |
 | [Cursor](#cursor) | [Add to Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=squid&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0OjUwMDAvbWNwIiwiaGVhZGVycyI6eyJYLUFQSS1LRVkiOiIke2VudjpTUVVJRF9BUElfS0VZfSJ9fQ%3D%3D) or [`templates/cursor.json`](templates/cursor.json) | `~/.cursor/skills/squid` |
-| [Antigravity](#antigravity) | [`templates/antigravity.json`](templates/antigravity.json) | `~/.gemini/config/skills/squid` |
+| [Antigravity](#antigravity) | [`templates/antigravity.json`](templates/antigravity.json) via the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key) | `~/.gemini/config/skills/squid` |
 | [Gemini CLI](#gemini-cli) | Extension: `gemini extensions install https://github.com/SolarifyDev/squid-agent-plugins` | In the extension |
 | [OpenCode](#opencode) | [`templates/opencode.json`](templates/opencode.json) | `~/.agents/skills/squid` |
 | [Goose](#goose) | [`templates/goose.yaml`](templates/goose.yaml) | `~/.agents/skills/squid` |
 | [Cline](#cline) | [`templates/cline.json`](templates/cline.json) | `~/.cline/skills/squid` |
 | [Continue](#continue) | [`templates/continue.yaml`](templates/continue.yaml) | None documented |
 
-Snippets point at `http://localhost:5000/mcp`; replace it with your `SQUID_URL`. Each reads the key from `SQUID_API_KEY` at connect time.
+Snippets point at `http://localhost:5000/mcp`; replace it with your `SQUID_URL`. Each reads the key from `SQUID_API_KEY` at connect time, except Antigravity, which goes through the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key).
 
 To add the skill by hand, copy the folder into the path the table names:
 
@@ -118,7 +118,24 @@ Skill: copy to `~/.cursor/skills/squid` or `~/.agents/skills/squid`.
 
 ### Antigravity
 
-Add to `~/.gemini/config/mcp_config.json` (all workspaces) or `.agents/mcp_config.json` (one workspace), from [`templates/antigravity.json`](templates/antigravity.json). Antigravity uses `serverUrl` and only Streamable HTTP.
+Antigravity (checked with 2.38.0) sends `${SQUID_API_KEY}` in `headers` as literal text, so Squid answers 401. Connect through the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key) instead: clone this repository, run `node squid-agent-plugins/bridge/squid-mcp.ts login --url http://localhost:5000` once, then add to `~/.gemini/config/mcp_config.json` (all workspaces) or `.agents/mcp_config.json` (one workspace), from [`templates/antigravity.json`](templates/antigravity.json), with the path of your clone:
+
+```json
+{
+  "mcpServers": {
+    "squid": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/squid-agent-plugins/bridge/squid-mcp.ts",
+        "--profile",
+        "default"
+      ]
+    }
+  }
+}
+```
+
+Antigravity may not see your shell's `PATH`: if it cannot start `node`, replace `"node"` with the absolute path `which node` prints. If your Antigravity version expands variables in headers, the direct connection works without the bridge:
 
 ```json
 {
@@ -133,7 +150,7 @@ Add to `~/.gemini/config/mcp_config.json` (all workspaces) or `.agents/mcp_confi
 }
 ```
 
-Skill: copy to `~/.gemini/config/skills/squid` or `.agents/skills/squid`. Unverified: Antigravity documents headers but not variable expansion in them. If Squid answers 401, `SQUID_API_KEY` was sent as literal text; report it rather than pasting the key into the file.
+Skill: copy to `~/.gemini/config/skills/squid` or `.agents/skills/squid`.
 
 ### Gemini CLI
 
@@ -189,7 +206,7 @@ extensions:
     timeout: 300
 ```
 
-Skill: copy to `~/.agents/skills/squid`. Unverified: Goose documents headers but not variable expansion in them. If Squid answers 401, `SQUID_API_KEY` was sent as literal text; report it rather than pasting the key into the file.
+Skill: copy to `~/.agents/skills/squid`. Unverified: Goose documents headers but not variable expansion in them. If Squid answers 401, `SQUID_API_KEY` was sent as literal text: use the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key) rather than pasting the key into the file.
 
 ### Cline
 
@@ -211,7 +228,7 @@ In Cline open MCP Servers, then Configure MCP Servers, and add the entry from [`
 }
 ```
 
-Skill: copy to `~/.cline/skills/squid`. Unverified: Cline documents headers but not variable expansion in them. If Squid answers 401, `SQUID_API_KEY` was sent as literal text; report it rather than pasting the key into the file.
+Skill: copy to `~/.cline/skills/squid`. Unverified: Cline documents headers but not variable expansion in them. If Squid answers 401, `SQUID_API_KEY` was sent as literal text: use the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key) rather than pasting the key into the file.
 
 ### Continue
 
@@ -244,7 +261,64 @@ Any MCP client can use Squid directly:
 - **Tools**: discover them with `tools/list`; all are named `squid_*`. Call `squid_get_context` first and check `agentContractVersion` against the skill's `squid-agent-contract`.
 - **Skill**: [`skills/squid`](skills/squid) is a standard [Agent Skills](https://agentskills.io/specification) folder. Without skills support, load `SKILL.md` (and the `references/` it points to when needed) as system or rules context.
 - **Confirmation**: high-risk changes need a person's approval, through the harness's own tool approval or MCP elicitation.
+- **Local servers only, or no way to send a header**: run the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key) as a stdio server; it adds the key itself.
 - **Without MCP**: call the REST API under `{SQUID_URL}/api/v2` with the same key; its OpenAPI document is `GET {SQUID_URL}/api/openapi/v2.json`.
+
+## Local bridge (for harnesses that can't send the key)
+
+<!-- BEGIN GENERATED: bridge -->
+`bridge/squid-mcp.ts` is a small local (stdio) MCP server with no dependencies: it forwards every message to `{SQUID_URL}/mcp` and adds the key itself, so the harness config holds neither the key nor a variable. Use it with any harness that runs local servers but cannot send the key in a header, such as Antigravity or Claude Desktop. It needs Node.js 22.18 or later.
+
+```sh
+git clone --depth 1 https://github.com/SolarifyDev/squid-agent-plugins
+node squid-agent-plugins/bridge/squid-mcp.ts login --url http://localhost:5000
+```
+
+`login` asks for the key without echoing it, checks it against Squid and saves it as the `default` profile in `~/.config/squid/credentials.json` (`$XDG_CONFIG_HOME/squid` when set, `%APPDATA%\squid` on Windows), readable only by you; the bridge refuses the file if other users can read it. Add `--space <id>` to send `X-Space-Id`. Then point the harness at the bridge, with the path of your clone:
+
+```json
+{
+  "mcpServers": {
+    "squid": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/squid-agent-plugins/bridge/squid-mcp.ts",
+        "--profile",
+        "default"
+      ]
+    }
+  }
+}
+```
+
+A GUI app may not see your shell's `PATH` or variables: if it cannot start `node`, replace `"node"` with the absolute path `which node` prints. For several servers, log in once per server with its own profile (`node squid-agent-plugins/bridge/squid-mcp.ts login --profile squid-prod --url https://squid.example.com`) and add one entry per profile:
+
+```json
+{
+  "mcpServers": {
+    "squid-prod": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/squid-agent-plugins/bridge/squid-mcp.ts",
+        "--profile",
+        "squid-prod"
+      ]
+    },
+    "squid-staging": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/squid-agent-plugins/bridge/squid-mcp.ts",
+        "--profile",
+        "squid-staging"
+      ]
+    }
+  }
+}
+```
+
+Without `--profile`, the bridge uses `SQUID_API_KEY` and `SQUID_URL` when the harness passes them, else the `default` profile. `logout --profile <name>` removes a profile. Squid's errors reach the harness as JSON-RPC errors (a rejected key says to run `login`); diagnostics go to stderr, never with the key.
+
+<!-- END GENERATED: bridge -->
 
 ## Several Squid servers
 
@@ -288,11 +362,11 @@ env_http_headers = { "X-API-KEY" = "SQUID_STAGING_API_KEY" }
 
 ## Compatibility
 
-Config formats were checked against each harness's documentation in December 2026; anything not confirmed is marked "Unverified" above. Tested combinations of harness, harness version and Squid version will be listed here; please report yours.
+Config formats were checked against each harness's documentation in December 2026; anything not confirmed is marked "Unverified" above. Tested combinations of harness, harness version and Squid version are listed below; please report yours.
 
-| Harness          | Harness version | Squid version | Confirmation path |
-|------------------|-----------------|---------------|-------------------|
-| _not yet tested_ |                 |               |                   |
+| Harness | Harness version | Squid version | Confirmation path |
+| --- | --- | --- | --- |
+| Antigravity | 2.38.0 | main `3bfc1002` (agent contract 3) | Squid asks directly (MRTR form and URL elicitation). Headers are not expanded (`${SQUID_API_KEY}` arrives literally, 401): use the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key) |
 
 ## Development
 
@@ -302,6 +376,7 @@ Every harness file is generated from `servers.template.json` (server name, URL, 
 npm run generate     # rewrite every generated file
 npm run check        # fail if any generated file is stale (CI)
 npm run lint:skills  # check skills/*/SKILL.md against the Agent Skills spec (CI)
+npm test             # run the local bridge (bridge/squid-mcp.ts) against a fake Squid MCP server (CI)
 ```
 
 Requires Node.js 22.18 or later (runs TypeScript directly, no dependencies).

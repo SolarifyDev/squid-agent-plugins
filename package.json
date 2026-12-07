@@ -18,6 +18,7 @@
   "scripts": {
     "generate": "node scripts/generate.ts",
     "check": "node scripts/generate.ts --check",
-    "lint:skills": "node scripts/lint-skills.ts"
+    "lint:skills": "node scripts/lint-skills.ts",
+    "test": "node --test --test-timeout=30000 \"bridge/*.test.ts\""
   }
 }
