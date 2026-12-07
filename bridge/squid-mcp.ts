@@ -3,7 +3,7 @@
 // The key comes from SQUID_API_KEY or from a credentials file written by `login`; it never appears in the harness's config.
 // Usage: node bridge/squid-mcp.ts --help
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { createInterface } from "node:readline";
@@ -101,6 +101,7 @@ function writeCredentials(credentials: Credentials): void {
   const path = credentialsPath();
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, `${JSON.stringify(credentials, null, 2)}\n`, { mode: 0o600 });
+  if (process.platform !== "win32") chmodSync(path, 0o600);
 }
 
 // ── Configuration ────────────────────────────────────────────────────
