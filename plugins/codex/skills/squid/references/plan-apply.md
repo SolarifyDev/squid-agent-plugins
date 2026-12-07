@@ -58,7 +58,7 @@ The result's `data` has `planId`, `status` and `operations` (each with `ref`, `o
 - `PartiallyApplied`: say which operations applied, which failed and which did not run (`NotRun`). What ran stays applied.
 - `Failed`: the first operation failed; nothing was applied. Explain its `errors`.
 - `Interrupted`: the call was cut off; what ran stays applied. Resume as above.
-- Deployments and publishes: follow the `taskId` with `squid_wait_task` (SKILL.md section 8).
+- Deployments and publishes: follow the `taskId` with `squid_wait_task` (SKILL.md section 9).
 
 ## Secrets
 
@@ -68,7 +68,7 @@ A secret never passes through you. Put a marker where the value goes, and a pers
 - `{"$secret": "generate"}`: Squid makes a strong value up; nobody is asked.
 - `{"$secret": "<slotId>"}`: the value a person entered in that slot. Use it only as `previewAgainWith` gives it.
 
-Only a secret field of the body takes a marker: `squid_describe_operation` marks them; a sensitive variable's `value` is one, and so is a step property whose key `squid_describe_step_type` marks `secret`. A lone `#{Variable}` reference is allowed in any secret field. A marker anywhere else, or in a route value, is a `SecretNotAllowed` blocker. A value you wrote out in a secret field is a `SecretInPlainArgument` blocker; one that looks like a key or token in any argument is refused before anything is sent.
+Only a secret field of the body takes a marker: `squid_describe_operation` marks them; a sensitive variable's `value` is one, a sensitive prompted variable in a deployment's `sensitiveFormValues` is one, a step property whose key `squid_describe_step_type` marks `secret` is one, and so is an account or feed field that `squid_describe_resource_type` marks secret (its other fields, such as a user name or client id, take plain values). A lone `#{Variable}` reference is allowed in any secret field. A marker anywhere else, or in a route value, is a `SecretNotAllowed` blocker. A value you wrote out in a secret field is a `SecretInPlainArgument` blocker; one that looks like a key or token in any argument is refused before anything is sent.
 
 When the preview has `secretsNeeded` (`slotId`, `label`, `path`, `url`), nothing can apply yet:
 
@@ -78,3 +78,11 @@ When the preview has `secretsNeeded` (`slotId`, `label`, `path`, `url`), nothing
 A slot lives minutes, belongs to the user who asked for it and fills one field only. A plan's token never outlives a slot it uses. If a slot expired or was used (`SecretSlotUnavailable`), put a `new` marker back in its place and preview again. Each user has a limit of secrets waiting to be entered (`SecretSlotLimitReached`): ask them to enter the ones open, or wait for them to expire.
 
 After the apply, the value is in Squid and the slot is gone. Reads show it as `********`; results, diffs and replays never show it.
+
+### Secrets in answers
+
+Every answer to an agent masks secrets, REST and MCP alike; only what you must act on comes as it is (a plan `token`, an enrollment ticket's install commands).
+
+- A value made for the person (a new API key) comes masked, with `revealUrl`: the Squid page where the person who owns your key views it once, for a few minutes. Give them the link and tell them to open it and store the value themselves. Never ask them to paste it back to you.
+- A `$ref` cannot carry such a value into a later operation (`SecretReference`). Where it is needed, put a `{"$secret": "new", …}` marker and let the person enter it.
+- `RevealNeedsAPerson`: the key belongs to an account that cannot sign in to view the value. Ask the user to do it in Squid, or to use a key of their own.

@@ -31,6 +31,13 @@ A failed tool call is an error result. Its structured content is Squid's error e
 | `AmbiguousProperty` | A property is named twice in spellings that differ only by case. Name each property once, then call again. |
 | `UploadTicketExpired` (410), `UploadTicketUsed` (409), `UploadTicketInvalid` (403) | From the upload `curl` or page. Call `squid_prepare_package_upload` again (with a new `idempotencyKey` when the URL was used) and run the new `curl` at once, or send the user to the new `pageUrl`. |
 | `UploadSizeMismatch`, `UploadDigestMismatch` (400) | The file sent is not the one the ticket names. Measure the exact file again, ask for a new URL with its size and SHA-256, and upload that file. |
+| `UploadSignInRequired` | A page-mode ticket names no file, so only the person who asked for it, signed in to Squid, uploads with it. Send the user to `pageUrl`. |
+| `UploadDeclarationMissing` | A page-mode ticket names no file: upload on `pageUrl`, or, from a shell, ask for a new URL with `sizeBytes` and `sha256`. |
+| `EnrollmentTicketExpired`, `EnrollmentTicketUsed`, `EnrollmentTicketInvalid` | From an install command. Plan a new ticket with `squid_plan_enroll_target`, apply it on the user's yes, and run its new command. |
+| `EnrollmentTicketRevoked` | A person revoked it. Tell the user; plan a new ticket only if they ask. |
+| `EnrollmentOutsideTicket` | The registration asked for more than the ticket covers. Run the command exactly as given, or plan a new ticket with what the target needs. |
+| `EnrollmentServerUrlMissing` | Ask the user for the address targets reach Squid at; pass `serverUrl` (and `serverCommsUrl` for a polling target) and preview again. |
+| `SecretRevealClosed` (409) | A value shown to the person once (a new API key) was already viewed or expired; it is never shown again. If they still need it, plan the change that made it again. |
 | Permission (403 with `missingPermission`) | Tell the user the key's user lacks that permission and which roles grant it. Do not retry. |
 | Validation (400 or 422 with `fieldErrors`) | Fix the named fields, using `squid_describe_operation` for the schema, and call again. |
 | Not found (404, `errorKind` `NotFound` or none) | Check the id with a list or search tool. Do not guess another id. |
@@ -55,10 +62,15 @@ A preview that succeeds can still block an operation. Each blocker has a `code`,
 | `RecipeUnknown` | Use a recipe `kind` the message or `squid_recommend_recipes` lists. |
 | `NoRecipeFits` | Pass `recipeKind` from the listed kinds, upload again if the version was never inspected, or build the steps yourself (steps.md). |
 | `InputInvalid` | Fix the named input as the recipe's `inputs` describe it, or ask the user. |
+| `RecipeTargetMismatch` | The recipe runs on none of the targets the publish deploys to. Preview again with the `recipeKind` the message names, or ask the user which targets to use; do not change targets unasked. |
 | `TargetRolesConflict` | The app's process already targets other roles, shared by every environment. Use one of those roles, or ask the user; do not change the process unasked. |
 | `EnvironmentNotFound` | Check the id with `squid_list_environments`. |
 | `EnvironmentNotAllowedByLifecycle` | The lifecycle does not let a release reach that environment yet. Ask the user for another environment or a `lifecycleId` that lists it. |
 | `DeploymentBlocked` | Squid would refuse the deployment; explain the message to the user. |
+| `PromptedVariableMissing` | Ask the user for each named prompted variable by its label and preview again with it in `formValues`; a sensitive one goes in `sensitiveFormValues` as `{"$secret": "new", …}` (releases.md). |
+| `ReleaseVersionRequired`, `ReleaseVersionExists`, `PackageVersionNotFound`, `FeedUnreachable`, `ChannelRuleViolation` | See releases.md. |
+| `RevealNeedsAPerson` | The change makes a value only a person may see (a new API key), and the key's account cannot sign in to view it. Ask the user to do it in Squid, or to use a key of their own. |
+| `SecretReference` | A `$ref` may not copy a secret from an earlier result. Leave the value out, or put `{"$secret": "new", …}` there. |
 | `PermissionDenied`, `HumanOnlyOperation`, `AiAgentWritesDisabled` and other agent-gate codes | As the error of the same name above. |
 | `UnknownOperation`, `OperationNotPlannable`, `InvalidBody`, `MissingRouteValue` | As the error of the same name above. |
 | `InvalidReference` | A `$ref` must name an earlier operation's `ref` and a `path` into its answer (`dataSchema`). Fix it and preview again. |
