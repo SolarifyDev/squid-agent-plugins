@@ -1,10 +1,12 @@
 {
   "mcpServers": {
     "squid": {
-      "serverUrl": "http://localhost:5000/mcp",
-      "headers": {
-        "X-API-KEY": "${SQUID_API_KEY}"
-      }
+      "command": "node",
+      "args": [
+        "/absolute/path/to/squid-agent-plugins/bridge/squid-mcp.ts",
+        "--profile",
+        "default"
+      ]
     }
   }
 }

@@ -136,7 +136,7 @@ function skillFolder(root: string): string {
 
 // Said wherever a harness documents headers but not variable expansion inside them.
 function unverifiedExpansion(harness: string, server: Server): string {
-  return `Unverified: ${harness} documents headers but not variable expansion in them. If Squid answers 401, ${envVarList(server)} was sent as literal text; report it rather than pasting the key into the file.`;
+  return `Unverified: ${harness} documents headers but not variable expansion in them. If Squid answers 401, ${envVarList(server)} was sent as literal text: use the ${bridgeLink("local bridge")} rather than pasting the key into the file.`;
 }
 
 // ── Claude Code ──────────────────────────────────────────────────────
@@ -304,25 +304,71 @@ Skill: copy to ${skillFolder("~/.cursor/skills")} or ${skillFolder("~/.agents/sk
   return { title: "Cursor", install: `[Add to Cursor](${cursorDeeplink(ctx.server)}) or ${templateLink(cursorTemplate)}`, skill: skillFolder("~/.cursor/skills"), section };
 }
 
+// ── Local bridge ─────────────────────────────────────────────────────
+
+// bridge/squid-mcp.ts runs as a local stdio server and adds the key itself, for harnesses that send "${SQUID_API_KEY}" in a header literally.
+const bridgeTitle = "Local bridge (for harnesses that can't send the key)";
+const bridgeScript = "bridge/squid-mcp.ts";
+const bridgeCheckout = "/absolute/path/to/squid-agent-plugins";
+const bridgeDefaultProfile = "default";
+
+function bridgeLink(text: string): string {
+  return `[${text}](#${anchor(bridgeTitle)})`;
+}
+
+function bridgeEntry(profile: string): Record<string, unknown> {
+  return { command: "node", args: [`${bridgeCheckout}/${bridgeScript}`, "--profile", profile] };
+}
+
+// Each entry is [server name, profile].
+function bridgeConfig(entries: [string, string][]): string {
+  return json({ mcpServers: Object.fromEntries(entries.map(([name, profile]) => [name, bridgeEntry(profile)])) });
+}
+
+function bridgeLogin(url: string, profile?: string): string {
+  return `node squid-agent-plugins/${bridgeScript} login${profile ? ` --profile ${profile}` : ""} --url ${url}`;
+}
+
+function bridgeSection(ctx: Context): string {
+  const name = ctx.template.name;
+  const [first] = ctx.instances;
+  const instances = ctx.instances.map((s): [string, string] => [s.name, s.name]);
+  return `\`${bridgeScript}\` is a small local (stdio) MCP server with no dependencies: it forwards every message to \`{${urlVariable(ctx.template)}}/mcp\` and adds the key itself, so the harness config holds neither the key nor a variable. Use it with any harness that runs local servers but cannot send the key in a header, such as Antigravity or Claude Desktop. It needs Node.js 22.18 or later.
+
+${fence("sh", `git clone --depth 1 ${ctx.pkg.repository}\n${bridgeLogin(exampleUrl(ctx.template))}`)}
+\`login\` asks for the key without echoing it, checks it against Squid and saves it as the \`${bridgeDefaultProfile}\` profile in \`~/.config/squid/credentials.json\` (\`$XDG_CONFIG_HOME/squid\` when set, \`%APPDATA%\\squid\` on Windows), readable only by you; the bridge refuses the file if other users can read it. Add \`--space <id>\` to send \`X-Space-Id\`. Then point the harness at the bridge, with the path of your clone:
+
+${fence("json", bridgeConfig([[name, bridgeDefaultProfile]]))}
+A GUI app may not see your shell's \`PATH\` or variables: if it cannot start \`node\`, replace \`"node"\` with the absolute path \`which node\` prints. For several servers, log in once per server with its own profile (\`${bridgeLogin(ctx.template.instances[first.name], first.name)}\`) and add one entry per profile:
+
+${fence("json", bridgeConfig(instances))}
+Without \`--profile\`, the bridge uses ${envVarList(ctx.server)} and \`${urlVariable(ctx.template)}\` when the harness passes them, else the \`${bridgeDefaultProfile}\` profile. \`logout --profile <name>\` removes a profile. Squid's errors reach the harness as JSON-RPC errors (a rejected key says to run \`login\`); diagnostics go to stderr, never with the key.
+`;
+}
+
 // ── Antigravity ──────────────────────────────────────────────────────
 
 const antigravityTemplate = templatePath("antigravity", "json");
 
-function antigravityConfig(servers: Server[]): string {
+// Antigravity 2.38.0 sends \${VAR} in headers literally, so the template runs the local bridge; the direct form is kept for versions that expand it.
+function antigravityHttpConfig(servers: Server[]): string {
   return json({ mcpServers: byName(servers, (server) => ({ serverUrl: server.url, headers: headersWith(server, (v) => `\${${v}}`) })) });
 }
 
 function antigravityOutputs(ctx: Context): Output[] {
-  return [[antigravityTemplate, antigravityConfig([ctx.server])]];
+  return [[antigravityTemplate, bridgeConfig([[ctx.server.name, bridgeDefaultProfile]])]];
 }
 
 function antigravityHarness(ctx: Context): Harness {
-  const section = `Add to \`~/.gemini/config/mcp_config.json\` (all workspaces) or \`.agents/mcp_config.json\` (one workspace), from ${templateLink(antigravityTemplate)}. Antigravity uses \`serverUrl\` and only Streamable HTTP.
+  const section = `Antigravity (checked with 2.38.0) sends \`\${${ctx.server.headers[0].envVar}}\` in \`headers\` as literal text, so Squid answers 401. Connect through the ${bridgeLink("local bridge")} instead: clone this repository, run \`${bridgeLogin(exampleUrl(ctx.template))}\` once, then add to \`~/.gemini/config/mcp_config.json\` (all workspaces) or \`.agents/mcp_config.json\` (one workspace), from ${templateLink(antigravityTemplate)}, with the path of your clone:
 
-${fence("json", antigravityConfig([ctx.server]))}
-Skill: copy to ${skillFolder("~/.gemini/config/skills")} or \`.agents/skills/squid\`. ${unverifiedExpansion("Antigravity", ctx.server)}
+${fence("json", bridgeConfig([[ctx.server.name, bridgeDefaultProfile]]))}
+Antigravity may not see your shell's \`PATH\`: if it cannot start \`node\`, replace \`"node"\` with the absolute path \`which node\` prints. If your Antigravity version expands variables in headers, the direct connection works without the bridge:
+
+${fence("json", antigravityHttpConfig([ctx.server]))}
+Skill: copy to ${skillFolder("~/.gemini/config/skills")} or \`.agents/skills/squid\`.
 `;
-  return { title: "Antigravity", install: templateLink(antigravityTemplate), skill: skillFolder("~/.gemini/config/skills"), section };
+  return { title: "Antigravity", install: `${templateLink(antigravityTemplate)} via the ${bridgeLink("local bridge")}`, skill: skillFolder("~/.gemini/config/skills"), section };
 }
 
 // ── Gemini CLI ───────────────────────────────────────────────────────
@@ -474,7 +520,7 @@ ${fence("sh", `git clone --depth 1 ${ctx.pkg.repository}\ncp -R squid-agent-plug
 
 function installSection(ctx: Context): string {
   const rendered = harnesses.map((harness) => harness(ctx));
-  const intro = `Snippets point at \`${ctx.server.url}\`; replace it with your \`${urlVariable(ctx.template)}\`. Each reads the key from ${envVarList(ctx.server)} at connect time.\n`;
+  const intro = `Snippets point at \`${ctx.server.url}\`; replace it with your \`${urlVariable(ctx.template)}\`. Each reads the key from ${envVarList(ctx.server)} at connect time, except Antigravity, which goes through the ${bridgeLink("local bridge")}.\n`;
   const sections = rendered.map((h) => `### ${h.title}\n\n${h.section}`);
   return [harnessTable(rendered), intro, skillByHand(ctx), ...sections].join("\n");
 }
@@ -492,7 +538,8 @@ ${fence("toml", codexToml(ctx.instances))}`;
 
 const sections: Section[] = [
   { marker: "install", render: installSection },
-  { marker: "multi-instance", render: multiInstanceSection }
+  { marker: "multi-instance", render: multiInstanceSection },
+  { marker: "bridge", render: bridgeSection }
 ];
 
 function spliceSection(readme: string, marker: string, body: string): string {
