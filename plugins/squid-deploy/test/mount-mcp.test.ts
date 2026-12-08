@@ -85,4 +85,30 @@ describe("McpMountManager", () => {
     ]);
     expect(manager.mounted).toBe(false);
   });
+
+  it("awaits a thenable Cordis ForkScope before mount() resolves", async () => {
+    let toolsReady = false;
+    const fakeModule = { apply: () => undefined };
+    const ctx: IHostContext = {
+      inject: () => undefined,
+      effect: () => undefined,
+      plugin: () => {
+        const readyPromise = new Promise<IPluginFork>((resolve) => {
+          setTimeout(() => {
+            toolsReady = true;
+            resolve({ dispose: () => undefined });
+          }, 25);
+        });
+        return {
+          dispose: () => undefined,
+          then: readyPromise.then.bind(readyPromise)
+        };
+      }
+    };
+
+    const manager = new McpMountManager(ctx, async () => fakeModule);
+    const ok = await manager.mount({ baseUrl: "http://localhost:5000", apiKey: "secret-ready" });
+    expect(ok).toBe(true);
+    expect(toolsReady).toBe(true);
+  });
 });

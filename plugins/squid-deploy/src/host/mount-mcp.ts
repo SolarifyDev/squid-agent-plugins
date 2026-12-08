@@ -112,8 +112,14 @@ export class McpMountManager {
     };
 
     try {
-      const fork = this.#ctx.plugin(mod, config);
-      this.#fork = isPluginFork(fork) ? fork : { dispose: () => undefined };
+      const pendingFork = this.#ctx.plugin(mod, config);
+      const settledFork = await pendingFork;
+      const fork = isPluginFork(settledFork)
+        ? settledFork
+        : isPluginFork(pendingFork)
+          ? pendingFork
+          : { dispose: () => undefined };
+      this.#fork = fork;
       return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

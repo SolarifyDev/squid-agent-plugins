@@ -309,19 +309,23 @@ export class SquidConnectionService {
       ...(active.defaultSpaceId === undefined ? {} : { defaultSpaceId: active.defaultSpaceId })
     });
 
-    try {
-      const probed = await this.#probe({
-        baseUrl: active.baseUrl,
-        apiKey: active.apiKey,
-        ...(active.defaultSpaceId === undefined ? {} : { defaultSpaceId: active.defaultSpaceId })
-      });
-      if (this.#disposed || this.#generation !== gen) return;
-      this.applyProbeResult(probed);
-      this.#lastError = undefined;
-    } catch (error) {
-      if (this.#disposed || this.#generation !== gen) return;
-      this.#lastError = toApiError(error);
-    }
+    // Populate UI metadata (spaces/version) in the background so plugin startup
+    // only waits for MCP tool registration and never blocks on a second round-trip.
+    void this.#probe({
+      baseUrl: active.baseUrl,
+      apiKey: active.apiKey,
+      ...(active.defaultSpaceId === undefined ? {} : { defaultSpaceId: active.defaultSpaceId })
+    }).then(
+      (probed) => {
+        if (this.#disposed || this.#generation !== gen) return;
+        this.applyProbeResult(probed);
+        this.#lastError = undefined;
+      },
+      (error: unknown) => {
+        if (this.#disposed || this.#generation !== gen) return;
+        this.#lastError = toApiError(error);
+      }
+    );
   }
 
   private async resolveActiveCredentials(): Promise<IActiveCredentials | undefined> {

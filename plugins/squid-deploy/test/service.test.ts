@@ -245,4 +245,49 @@ describe("SquidConnectionService", () => {
     await service.onCredentialStoreAttached();
     expect(manager.mounted).toBe(false);
   });
+
+  it("resolves start() as soon as MCP mount settles without blocking on a slow probe", async () => {
+    const dataDir = makeTempDir();
+    const { adapter } = makeFakeKeychain();
+    const vault = new CredentialVault(adapter);
+    const { manager } = makeMountManager();
+
+    let resolveProbe!: (value: ISquidProbeResult) => void;
+    const slowProbe = (): Promise<ISquidProbeResult> =>
+      new Promise<ISquidProbeResult>((resolve) => {
+        resolveProbe = resolve;
+      });
+
+    const service = new SquidConnectionService({
+      config: {
+        defaultBaseUrl: "http://env.squid.local",
+        dataDir,
+        skills: true,
+        envFallback: {
+          baseUrl: "http://env.squid.local",
+          apiKey: "squid-env-secret-slow"
+        }
+      },
+      vault,
+      mcp: manager,
+      probe: slowProbe
+    });
+
+    await Promise.race([
+      service.start(),
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error("start() blocked on slow probe")), 150)
+      )
+    ]);
+    expect(manager.mounted).toBe(true);
+
+    resolveProbe({
+      baseUrl: "http://env.squid.local",
+      serverVersion: "2.6.0",
+      agentContractVersion: 3,
+      spaces: [{ id: 1, name: "Default" }]
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect((await service.status()).serverVersion).toBe("2.6.0");
+  });
 });

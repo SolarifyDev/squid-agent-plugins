@@ -9,7 +9,11 @@ import { SquidConnectionService } from "./service.ts";
 export const name = "squid-deploy";
 export type { IHostConfig as Config };
 
-export function apply(ctx: IHostContext, config: IHostConfig = {}): void {
+/**
+ * Activate `squid-deploy`. Remains explicitly `async` so Cordis waits for
+ * initial MCP client mount + tool discovery before opening the first agent turn.
+ */
+export async function apply(ctx: IHostContext, config: IHostConfig = {}): Promise<void> {
   const resolved = resolveHostConfig(config);
   const vault = new CredentialVault();
   const mcp = new McpMountManager(ctx);
@@ -40,14 +44,13 @@ export function apply(ctx: IHostContext, config: IHostConfig = {}): void {
     );
   });
 
-  ctx.effect(() => {
-    void service.start();
-    return () => service.stop();
-  }, "squid-deploy: connection lifecycle");
+  ctx.effect(() => () => service.stop(), "squid-deploy: connection lifecycle");
 
   registerSquidRoutes(ctx, service);
 
   if (resolved.skills) {
     mountSquidSkill(ctx);
   }
+
+  await service.start();
 }
