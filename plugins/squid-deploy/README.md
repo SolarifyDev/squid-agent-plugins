@@ -2,6 +2,8 @@
 
 Squid deployment server plugin for **DSH / MetisWork**.
 
+English | [简体中文](README.zh-CN.md)
+
 `squid-deploy` connects your DSH / MetisWork agent to a [Squid](https://github.com/SolarifyDev/Squid) server with:
 
 - **Secure API key storage**: stores your AI Agent API key in the macOS Keychain (`squid-deploy`) on macOS or in the DSH `credentials` service on other platforms. Metadata in `connection.json` never stores the API key in plaintext.
