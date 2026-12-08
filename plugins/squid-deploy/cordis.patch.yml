@@ -1,0 +1,4 @@
+# Squid Deploy: Host credential storage + Streamable HTTP MCP mount + bundled squid skill + settings UI.
+- insert:
+    - id: squid-deploy
+      name: squid-deploy

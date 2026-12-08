@@ -1,0 +1,72 @@
+{
+  "name": "squid-deploy",
+  "version": "0.1.0",
+  "description": "Squid deployment plugin for DSH / MetisWork: secure API key storage, Streamable HTTP MCP mount, bundled squid skill, and settings UI.",
+  "type": "module",
+  "main": "./lib/index.js",
+  "files": [
+    "lib",
+    "skills",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "metiswork",
+    "squid",
+    "deployment",
+    "mcp",
+    "skills"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "SolarifyDev",
+    "url": "https://github.com/SolarifyDev"
+  },
+  "homepage": "https://github.com/SolarifyDev/squid-agent-plugins",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SolarifyDev/squid-agent-plugins",
+    "directory": "plugins/squid-deploy"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "pack:artifact": "node scripts/pack.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^22.20.0",
+    "@types/react": "^18.3.31",
+    "@types/react-dom": "^18.3.7",
+    "esbuild": "^0.28.1",
+    "jsdom": "^31.0.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.8"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-settings-plugins"
+      ]
+    }
+  }
+}
