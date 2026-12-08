@@ -212,18 +212,32 @@ describe("SettingsSection and BundleSummary", () => {
     }
   });
 
-  it("registers only settings.section and plugins.bundle.config in client apply()", () => {
+  it("registers only settings.section and plugins.bundle.config in client apply() without touching un-injected ctx.locale", () => {
     const registeredSlots: string[] = [];
-    applyClient({
+    const strictCtx = {
       slots: {
-        inject: (_name, callback) => callback(),
-        register: (options) => {
+        inject: (_name: string, callback: () => unknown) => callback(),
+        register: (options: { name: string }) => {
           registeredSlots.push(options.name);
           return () => undefined;
         }
+      },
+      get locale(): unknown {
+        throw new Error("Cordis strict service access: locale is not injected");
+      },
+      inject: (names: string[], cb: (child: { locale?: unknown }) => void) => {
+        if (names.includes("locale")) {
+          cb({
+            locale: {
+              getSnapshot: () => ({ active: "zh-CN" }),
+              subscribe: () => () => undefined
+            }
+          });
+        }
       }
-    });
+    };
 
+    expect(() => applyClient(strictCtx)).not.toThrow();
     expect(registeredSlots).toEqual(["settings.section", "plugins.bundle.config"]);
     expect(registeredSlots).not.toContain("sidebar.panellist");
     expect(registeredSlots).not.toContain("main");

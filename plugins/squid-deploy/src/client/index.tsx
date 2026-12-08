@@ -65,34 +65,31 @@ export function apply(ctx: IClientContext): void {
 }
 
 function connectLocale(ctx: IClientContext): void {
-  if (isLocaleRuntime(ctx.locale)) {
-    const detach = attachLocaleRuntime(ctx.locale);
-    runWithEffect(ctx, () => detach, "squid-deploy: locale sync");
-    return;
-  }
-
-  if (typeof ctx.inject === "function") {
+  if (typeof ctx.inject !== "function") return;
+  try {
     ctx.inject(["locale"], (localeCtx) => {
       if (!isLocaleRuntime(localeCtx.locale)) return;
       const detach = attachLocaleRuntime(localeCtx.locale);
       runWithEffect(localeCtx, () => detach, "squid-deploy: locale sync");
     });
+  } catch (cause) {
+    console.warn("[squid-deploy] failed to subscribe to locale service:", cause);
   }
 }
 
 function installStyles(ctx: IClientContext): void {
-  if (typeof document === "undefined") return;
-  if (document.getElementById(STYLE_ELEMENT_ID) !== null) return;
-
-  const style = document.createElement("style");
-  style.id = STYLE_ELEMENT_ID;
-  style.textContent = clientStyles;
-  document.head.appendChild(style);
-
   runWithEffect(
     ctx,
-    () => () => {
-      style.remove();
+    () => {
+      if (typeof document === "undefined") return undefined;
+      if (document.getElementById(STYLE_ELEMENT_ID) !== null) return undefined;
+      const style = document.createElement("style");
+      style.id = STYLE_ELEMENT_ID;
+      style.textContent = clientStyles;
+      document.head.appendChild(style);
+      return () => {
+        style.remove();
+      };
     },
     "squid-deploy: styles"
   );
@@ -105,18 +102,41 @@ function registerContribution(
   options: ISlotOptions,
   component: ComponentType<never>
 ): void {
-  slots.inject(slotName, () => {
-    const dispose = slots.register(options, component);
-    if (typeof dispose === "function") {
-      runWithEffect(ctx, () => dispose as EffectDisposer, `squid-deploy: ${slotName}`);
-    }
-    return dispose;
-  });
+  runWithEffect(
+    ctx,
+    () => {
+      const disposer = slots.inject(slotName, () => {
+        try {
+          return slots.register(options, component);
+        } catch (cause) {
+          console.warn(`[squid-deploy] failed to register ${slotName}:`, cause);
+          return undefined;
+        }
+      });
+      return typeof disposer === "function"
+        ? () => {
+            (disposer as EffectDisposer)();
+          }
+        : undefined;
+    },
+    `squid-deploy: ${slotName}`
+  );
 }
 
 function runWithEffect(ctx: IClientContext, factory: EffectFactory, label: string): void {
   if (typeof ctx.effect === "function") {
-    ctx.effect(factory, label);
+    try {
+      ctx.effect(factory, label);
+      return;
+    } catch (cause) {
+      console.warn(`[squid-deploy] ${label} effect failed:`, cause);
+    }
+  }
+
+  try {
+    factory();
+  } catch (cause) {
+    console.warn(`[squid-deploy] ${label} initialization failed:`, cause);
   }
 }
 
