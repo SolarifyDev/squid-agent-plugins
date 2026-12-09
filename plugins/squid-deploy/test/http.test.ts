@@ -61,6 +61,7 @@ describe("Squid HTTP routes", () => {
     const url = await startTestHttp(service, 401);
     const res = await fetch(`${url}/squid-deploy-api/status`);
     expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ error: { code: "host_unauthorized" } });
   });
 
   it("handles status, connect, space, test, disconnect, and error codes with no-store", async () => {

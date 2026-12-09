@@ -86,3 +86,15 @@ jobs:
 
       - name: Test
         run: corepack pnpm test
+
+      - name: Pack artifact and verify contents
+        run: |
+          corepack pnpm run pack:artifact
+          set -- dist/squid-deploy-*.tgz
+          TARBALL="$1"
+          test -f "$TARBALL"
+          CONTENTS="$(tar -tzf "$TARBALL")"
+          grep -qxF "package/lib/index.js" <<< "$CONTENTS"
+          grep -qxF "package/lib/client.js" <<< "$CONTENTS"
+          grep -qxF "package/cordis.patch.yml" <<< "$CONTENTS"
+          grep -qxF "package/skills/squid/SKILL.md" <<< "$CONTENTS"

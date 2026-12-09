@@ -29,7 +29,7 @@ export function SettingsSection(): ReactNode {
   const runAction = async (
     action: PendingAction,
     operation: () => Promise<IConnectionStatus>,
-    successNotice: string
+    resolveNotice: (next: IConnectionStatus) => string
   ): Promise<void> => {
     if (busy) return;
     setPendingAction(action);
@@ -38,7 +38,7 @@ export function SettingsSection(): ReactNode {
     try {
       const next = await operation();
       setStatus(next);
-      setNotice(successNotice);
+      setNotice(resolveNotice(next));
       if (action === "disconnect") {
         setEditing(false);
       }
@@ -53,28 +53,31 @@ export function SettingsSection(): ReactNode {
     setStatus(next);
     setEditing(false);
     setActionError(undefined);
-    setNotice(t("noticeConnected"));
+    setNotice(next.mcpMounted ? t("noticeConnected") : t("noticeConnectedWithoutMcp"));
   };
+
+  const spaceNotice = (next: IConnectionStatus): string =>
+    next.mcpMounted ? t("noticeSpaceUpdated") : t("noticeSpaceUpdatedWithoutMcp");
 
   const handleSpaceChange = (event: ChangeEvent<HTMLSelectElement>): void => {
     const raw = event.currentTarget.value;
     const nextSpaceId = raw === "" ? null : Number(raw);
     if (nextSpaceId !== null && (!Number.isInteger(nextSpaceId) || nextSpaceId <= 0)) return;
-    void runAction("space", () => switchSpace(nextSpaceId), t("noticeSpaceUpdated"));
+    void runAction("space", () => switchSpace(nextSpaceId), spaceNotice);
   };
 
   const handleSaveManualSpace = (): void => {
     const trimmed = spaceInput.trim();
     if (trimmed.length === 0) {
-      void runAction("space", () => switchSpace(null), t("noticeSpaceUpdated"));
+      void runAction("space", () => switchSpace(null), spaceNotice);
       return;
     }
     const parsed = Number(trimmed);
     if (!Number.isInteger(parsed) || parsed <= 0) {
-      setActionError({ code: "invalid_space_id", message: "Space ID must be a positive integer." });
+      setActionError({ code: "invalid_space_id", message: t("errInvalidSpaceId") });
       return;
     }
-    void runAction("space", () => switchSpace(parsed), t("noticeSpaceUpdated"));
+    void runAction("space", () => switchSpace(parsed), spaceNotice);
   };
 
   const storageLabel = (current: IConnectionStatus): string => {
@@ -239,9 +242,7 @@ export function SettingsSection(): ReactNode {
                   type="button"
                   className="squid-deploy__btn"
                   disabled={busy || managedExternally}
-                  onClick={() =>
-                    void runAction("space", () => switchSpace(null), t("noticeSpaceUpdated"))
-                  }
+                  onClick={() => void runAction("space", () => switchSpace(null), spaceNotice)}
                 >
                   {t("actionClearSpace")}
                 </button>
@@ -257,7 +258,7 @@ export function SettingsSection(): ReactNode {
             type="button"
             className="squid-deploy__btn"
             disabled={busy}
-            onClick={() => void runAction("test", testConnection, t("noticeTestPassed"))}
+            onClick={() => void runAction("test", testConnection, () => t("noticeTestPassed"))}
           >
             {pendingAction === "test" ? t("actionTesting") : t("actionTest")}
           </button>
@@ -276,7 +277,7 @@ export function SettingsSection(): ReactNode {
             className="squid-deploy__btn squid-deploy__btn--danger"
             disabled={busy || managedExternally}
             onClick={() =>
-              void runAction("disconnect", disconnectSquid, t("noticeDisconnected"))
+              void runAction("disconnect", disconnectSquid, () => t("noticeDisconnected"))
             }
           >
             {pendingAction === "disconnect" ? t("actionDisconnecting") : t("actionDisconnect")}
@@ -287,6 +288,7 @@ export function SettingsSection(): ReactNode {
       {editing ? (
         <ConnectForm
           initialBaseUrl={status.baseUrl}
+          initialDefaultSpaceId={status.defaultSpaceId}
           onSuccess={handleConnected}
           onCancel={() => setEditing(false)}
         />

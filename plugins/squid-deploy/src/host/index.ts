@@ -23,6 +23,7 @@ export async function apply(ctx: IHostContext, config: IHostConfig = {}): Promis
     mcp
   });
 
+  let started = false;
   const initialProvider = ctx.reflect?.get("credentials");
   if (vault.attachProvider(initialProvider)) {
     ctx.effect(
@@ -37,7 +38,9 @@ export async function apply(ctx: IHostContext, config: IHostConfig = {}): Promis
       console.error("[squid-deploy] credentials service does not expose the record API");
       return;
     }
-    void service.onCredentialStoreAttached();
+    if (started) {
+      void service.onCredentialStoreAttached();
+    }
     credentialCtx.effect(
       () => () => vault.detachProvider(provider),
       "squid-deploy: credential store"
@@ -52,5 +55,6 @@ export async function apply(ctx: IHostContext, config: IHostConfig = {}): Promis
     mountSquidSkill(ctx);
   }
 
+  started = true;
   await service.start();
 }

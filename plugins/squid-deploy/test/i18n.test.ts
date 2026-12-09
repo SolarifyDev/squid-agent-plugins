@@ -59,6 +59,15 @@ describe("client i18n", () => {
       localizeError({ code: "managed_by_environment", message: "env" }, "en")
     ).toContain("environment");
     expect(
+      localizeError({ code: "host_unauthorized", message: "HTTP 401" }, "zh")
+    ).toContain("宿主");
+    expect(
+      localizeError({ code: "mcp_mount_failed", message: "mount fail" }, "zh")
+    ).toContain("MCP");
+    expect(
+      localizeError({ code: "invalid_space_id", message: "bad space" }, "zh")
+    ).toContain("正整数");
+    expect(
       localizeError({ code: "custom_code", message: "Custom backend message" }, "en")
     ).toBe("Custom backend message");
   });

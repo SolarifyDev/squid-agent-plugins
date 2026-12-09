@@ -290,4 +290,159 @@ describe("SquidConnectionService", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect((await service.status()).serverVersion).toBe("2.6.0");
   });
+
+  it("upgrades from fallback mount to stored credentials when credentials provider attaches later", async () => {
+    const dataDir = makeTempDir();
+    const disabledKeychain: IKeychainAdapter = {
+      isAvailable: () => false,
+      saveSecret: async () => "",
+      readSecret: async () => undefined,
+      deleteSecret: async () => undefined
+    };
+    const records = new Map<string, unknown>([
+      [
+        "squid-deploy/api-key",
+        { kind: "grant", payload: { baseUrl: "https://stored.squid.local", apiKey: "squid-stored-upgrade" } }
+      ]
+    ]);
+    const provider = {
+      readRecord: async (key: string) => records.get(key),
+      modifyRecord: async (key: string, mutate: (cur: unknown) => Promise<unknown>) => {
+        const next = await mutate(records.get(key));
+        records.set(key, next);
+        return next;
+      },
+      deleteRecord: async (key: string) => {
+        records.delete(key);
+      }
+    };
+
+    const { writeConnectionState } = await import("../src/host/state.ts");
+    await writeConnectionState(dataDir, {
+      version: 1,
+      baseUrl: "https://stored.squid.local",
+      credentialRecord: true,
+      updatedAt: "2026-12-08T00:00:00.000Z"
+    });
+
+    const vault = new CredentialVault(disabledKeychain);
+    const { manager, mountedConfigs } = makeMountManager();
+    const service = new SquidConnectionService({
+      config: {
+        defaultBaseUrl: "http://env.squid.local",
+        dataDir,
+        skills: true,
+        envFallback: {
+          baseUrl: "http://env.squid.local",
+          apiKey: "squid-env-fallback"
+        }
+      },
+      vault,
+      mcp: manager,
+      probe: fakeProbe
+    });
+
+    await service.start();
+    expect(mountedConfigs).toHaveLength(1);
+    expect(mountedConfigs[0]?.url).toBe("http://env.squid.local/mcp");
+
+    vault.attachProvider(provider);
+    await service.onCredentialStoreAttached();
+    expect(mountedConfigs).toHaveLength(2);
+    expect(mountedConfigs[1]?.url).toBe("https://stored.squid.local/mcp");
+    expect((await service.status()).credentialSource).toBe("stored");
+  });
+
+  it("ignores stale startup probe after testConnection() and records mcp_mount_failed when mount returns false", async () => {
+    const dataDir = makeTempDir();
+    const { adapter } = makeFakeKeychain();
+    const vault = new CredentialVault(adapter);
+
+    let rejectStartupProbe!: (err: Error) => void;
+    let probeCalls = 0;
+    const probe = async (input: ISquidProbeInput): Promise<ISquidProbeResult> => {
+      probeCalls += 1;
+      if (probeCalls === 1) {
+        return new Promise<ISquidProbeResult>((_resolve, reject) => {
+          rejectStartupProbe = reject;
+        });
+      }
+      return fakeProbe(input);
+    };
+
+    const { manager } = makeMountManager();
+    const service = new SquidConnectionService({
+      config: {
+        defaultBaseUrl: "http://env.squid.local",
+        dataDir,
+        skills: true,
+        envFallback: { baseUrl: "http://env.squid.local", apiKey: "squid-env-race" }
+      },
+      vault,
+      mcp: manager,
+      probe
+    });
+
+    await service.start();
+    const tested = await service.testConnection();
+    expect(tested.serverVersion).toBe("2.5.0");
+    expect(tested.error).toBeUndefined();
+
+    // Stale startup probe rejects after testConnection() already succeeded -> must NOT overwrite #lastError.
+    rejectStartupProbe(new Error("stale startup timeout"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect((await service.status()).error).toBeUndefined();
+
+    // Failing MCP mount records mcp_mount_failed.
+    const failingCtx: IHostContext = {
+      inject: () => undefined,
+      effect: () => undefined,
+      plugin: () => undefined
+    };
+    const failingMcp = new McpMountManager(failingCtx, async () => {
+      throw new Error("module missing");
+    });
+    const failingService = new SquidConnectionService({
+      config: { defaultBaseUrl: "", dataDir: makeTempDir(), skills: true },
+      vault,
+      mcp: failingMcp,
+      probe: fakeProbe
+    });
+    const status = await failingService.connect({
+      baseUrl: "https://squid.example.com",
+      apiKey: "squid-mount-fail-secret"
+    });
+    expect(status.mcpMounted).toBe(false);
+    expect(status.error?.code).toBe("mcp_mount_failed");
+
+    // testConnection() succeeds against Squid but preserves mcp_mount_failed since MCP is still unmounted.
+    const retested = await failingService.testConnection();
+    expect(retested.mcpMounted).toBe(false);
+    expect(retested.error?.code).toBe("mcp_mount_failed");
+  });
+
+  it("does not remount env fallback on onCredentialStoreAttached() when no connection.json exists", async () => {
+    const dataDir = makeTempDir();
+    const { adapter } = makeFakeKeychain();
+    const vault = new CredentialVault(adapter);
+    const { manager, mountedConfigs } = makeMountManager();
+
+    const service = new SquidConnectionService({
+      config: {
+        defaultBaseUrl: "http://env.squid.local",
+        dataDir,
+        skills: true,
+        envFallback: { baseUrl: "http://env.squid.local", apiKey: "squid-env-only" }
+      },
+      vault,
+      mcp: manager,
+      probe: fakeProbe
+    });
+
+    await service.start();
+    expect(mountedConfigs).toHaveLength(1);
+
+    await service.onCredentialStoreAttached();
+    expect(mountedConfigs).toHaveLength(1);
+  });
 });

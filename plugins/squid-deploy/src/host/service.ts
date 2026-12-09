@@ -60,6 +60,7 @@ export class SquidConnectionService {
   #serverVersion: string | undefined;
   #agentContractVersion: number | undefined;
   #lastError: IApiError | undefined;
+  #mountedSource: CredentialSource | undefined;
   #disposed = false;
   #generation = 0;
   #queue: Promise<void> = Promise.resolve();
@@ -80,7 +81,12 @@ export class SquidConnectionService {
 
   onCredentialStoreAttached(): Promise<void> {
     return this.enqueue(async () => {
-      if (this.#disposed || this.#mcp.mounted) return;
+      if (this.#disposed) return;
+      if (this.#mcp.mounted) {
+        if (this.#mountedSource === CREDENTIAL_SOURCE.STORED) return;
+        const storedState = await readConnectionState(this.#config.dataDir);
+        if (storedState === undefined) return;
+      }
       await this.restoreAndMountLocked();
     });
   }
@@ -89,28 +95,12 @@ export class SquidConnectionService {
     this.#disposed = true;
     this.#generation += 1;
     return this.enqueue(async () => {
-      await this.#mcp.unmount();
+      await this.unmountTarget();
     });
   }
 
-  async status(): Promise<IConnectionStatus> {
-    const active = await this.resolveActiveCredentials();
-    if (active === undefined) {
-      return this.buildStatus({
-        connected: false,
-        credentialSource: CREDENTIAL_SOURCE.NONE,
-        ...(this.#config.defaultBaseUrl.length > 0
-          ? { baseUrl: this.#config.defaultBaseUrl }
-          : {})
-      });
-    }
-
-    return this.buildStatus({
-      connected: true,
-      baseUrl: active.baseUrl,
-      ...(active.defaultSpaceId === undefined ? {} : { defaultSpaceId: active.defaultSpaceId }),
-      credentialSource: active.source
-    });
+  status(): Promise<IConnectionStatus> {
+    return this.enqueue(() => this.readStatusLocked());
   }
 
   connect(input: IConnectInput): Promise<IConnectionStatus> {
@@ -160,7 +150,7 @@ export class SquidConnectionService {
       this.#lastError = undefined;
 
       if (!this.#disposed) {
-        await this.#mcp.mount({
+        await this.mountTarget(CREDENTIAL_SOURCE.STORED, {
           baseUrl,
           apiKey,
           ...(effectiveSpaceId === undefined ? {} : { defaultSpaceId: effectiveSpaceId })
@@ -178,11 +168,12 @@ export class SquidConnectionService {
 
   testConnection(): Promise<IConnectionStatus> {
     return this.enqueue(async () => {
-      const active = await this.resolveActiveCredentials();
+      const active = await this.resolveActiveCredentials({ updateError: true });
       if (active === undefined) {
         throw new SquidServiceError("not_connected", "Squid is not configured yet.", 400);
       }
 
+      this.#generation += 1;
       try {
         const probed = await this.#probe({
           baseUrl: active.baseUrl,
@@ -190,7 +181,9 @@ export class SquidConnectionService {
           ...(active.defaultSpaceId === undefined ? {} : { defaultSpaceId: active.defaultSpaceId })
         });
         this.applyProbeResult(probed);
-        this.#lastError = undefined;
+        if (this.#lastError?.code !== "mcp_mount_failed") {
+          this.#lastError = undefined;
+        }
       } catch (error) {
         this.#lastError = toApiError(error);
         throw error;
@@ -207,7 +200,7 @@ export class SquidConnectionService {
 
   switchSpace(input: ISwitchSpaceInput): Promise<IConnectionStatus> {
     return this.enqueue(async () => {
-      const active = await this.resolveActiveCredentials();
+      const active = await this.resolveActiveCredentials({ updateError: true });
       if (active === undefined) {
         throw new SquidServiceError("not_connected", "Squid is not configured yet.", 400);
       }
@@ -232,8 +225,11 @@ export class SquidConnectionService {
       };
 
       await writeConnectionState(this.#config.dataDir, nextState);
+      this.#generation += 1;
+      this.#lastError = undefined;
+
       if (!this.#disposed) {
-        await this.#mcp.mount({
+        await this.mountTarget(CREDENTIAL_SOURCE.STORED, {
           baseUrl: active.baseUrl,
           apiKey: active.apiKey,
           ...(nextSpaceId === undefined ? {} : { defaultSpaceId: nextSpaceId })
@@ -261,22 +257,22 @@ export class SquidConnectionService {
             409
           );
         }
-        await this.#mcp.unmount();
+        await this.unmountTarget();
         this.#generation += 1;
         this.clearRuntimeCache();
-        return this.status();
+        return this.readStatusLocked();
       }
 
       await this.#vault.delete(storedState);
       await deleteConnectionState(this.#config.dataDir);
-      await this.#mcp.unmount();
+      await this.unmountTarget();
       this.#generation += 1;
       this.clearRuntimeCache();
 
       // If a fallback exists after clearing stored credentials, restore it.
       const fallback = this.resolveFallbackCredentials();
       if (fallback !== undefined && !this.#disposed) {
-        await this.#mcp.mount({
+        await this.mountTarget(fallback.source, {
           baseUrl: fallback.baseUrl,
           apiKey: fallback.apiKey,
           ...(fallback.defaultSpaceId === undefined
@@ -285,8 +281,53 @@ export class SquidConnectionService {
         });
       }
 
-      return this.status();
+      return this.readStatusLocked();
     });
+  }
+
+  private async readStatusLocked(): Promise<IConnectionStatus> {
+    const active = await this.resolveActiveCredentials({ updateError: false });
+    if (active === undefined) {
+      return this.buildStatus({
+        connected: false,
+        credentialSource: CREDENTIAL_SOURCE.NONE,
+        ...(this.#config.defaultBaseUrl.length > 0
+          ? { baseUrl: this.#config.defaultBaseUrl }
+          : {})
+      });
+    }
+
+    return this.buildStatus({
+      connected: true,
+      baseUrl: active.baseUrl,
+      ...(active.defaultSpaceId === undefined ? {} : { defaultSpaceId: active.defaultSpaceId }),
+      credentialSource: active.source
+    });
+  }
+
+  private async mountTarget(
+    source: CredentialSource,
+    target: { baseUrl: string; apiKey: string; defaultSpaceId?: number }
+  ): Promise<boolean> {
+    const mounted = await this.#mcp.mount(target);
+    if (mounted) {
+      this.#mountedSource = source;
+      if (this.#lastError?.code === "mcp_mount_failed") {
+        this.#lastError = undefined;
+      }
+      return true;
+    }
+    this.#mountedSource = undefined;
+    this.#lastError = {
+      code: "mcp_mount_failed",
+      message: "Failed to mount Squid MCP client in host."
+    };
+    return false;
+  }
+
+  private async unmountTarget(): Promise<void> {
+    await this.#mcp.unmount();
+    this.#mountedSource = undefined;
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -299,11 +340,11 @@ export class SquidConnectionService {
   }
 
   private async restoreAndMountLocked(): Promise<void> {
-    const active = await this.resolveActiveCredentials();
+    const active = await this.resolveActiveCredentials({ updateError: true });
     if (active === undefined || this.#disposed) return;
 
     const gen = ++this.#generation;
-    await this.#mcp.mount({
+    await this.mountTarget(active.source, {
       baseUrl: active.baseUrl,
       apiKey: active.apiKey,
       ...(active.defaultSpaceId === undefined ? {} : { defaultSpaceId: active.defaultSpaceId })
@@ -319,7 +360,9 @@ export class SquidConnectionService {
       (probed) => {
         if (this.#disposed || this.#generation !== gen) return;
         this.applyProbeResult(probed);
-        this.#lastError = undefined;
+        if (this.#lastError?.code !== "mcp_mount_failed") {
+          this.#lastError = undefined;
+        }
       },
       (error: unknown) => {
         if (this.#disposed || this.#generation !== gen) return;
@@ -328,15 +371,18 @@ export class SquidConnectionService {
     );
   }
 
-  private async resolveActiveCredentials(): Promise<IActiveCredentials | undefined> {
+  private async resolveActiveCredentials(options: {
+    updateError: boolean;
+  }): Promise<IActiveCredentials | undefined> {
     const storedState = await readConnectionState(this.#config.dataDir);
     if (storedState !== undefined) {
       try {
         const secret = await this.#vault.read(storedState);
         if (secret !== undefined) {
           if (
-            this.#lastError?.code === "credential_store_unavailable" ||
-            this.#lastError?.code === "credential_missing"
+            options.updateError &&
+            (this.#lastError?.code === "credential_store_unavailable" ||
+              this.#lastError?.code === "credential_missing")
           ) {
             this.#lastError = undefined;
           }
@@ -350,12 +396,16 @@ export class SquidConnectionService {
             storedState
           };
         }
-        this.#lastError = {
-          code: "credential_missing",
-          message: "Saved Squid API key is no longer available in the credential store."
-        };
+        if (options.updateError) {
+          this.#lastError = {
+            code: "credential_missing",
+            message: "Saved Squid API key is no longer available in the credential store."
+          };
+        }
       } catch (error) {
-        this.#lastError = toApiError(error);
+        if (options.updateError) {
+          this.#lastError = toApiError(error);
+        }
       }
     }
 

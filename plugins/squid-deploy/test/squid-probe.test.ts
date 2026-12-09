@@ -263,4 +263,36 @@ describe("probeSquidConnection", () => {
       probeSquidConnection({ baseUrl: stalledBody.url, apiKey: secret, timeoutMs: 80 })
     ).rejects.toMatchObject({ code: "unreachable", status: 502 } satisfies Partial<SquidProbeError>);
   });
+
+  it("resolves SSE response as soon as matching id arrives without waiting for stream close", async () => {
+    const keepAliveSse = await startFakeSquid((_req, body, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (body.method === "initialize") {
+        res.write(
+          `data: ${JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-11-25", serverInfo: { version: "4.0.0" } }
+          })}\n\n`
+        );
+        // Intentionally do NOT call res.end() to simulate a keep-alive SSE stream.
+        return;
+      }
+      res.write(
+        `data: ${JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { structuredContent: { data: { spaces: [{ id: 1, name: "Default" }] } } }
+        })}\n\n`
+      );
+    });
+
+    const result = await probeSquidConnection({
+      baseUrl: keepAliveSse.url,
+      apiKey: "squid-keepalive-secret",
+      timeoutMs: 1_000
+    });
+    expect(result.serverVersion).toBe("4.0.0");
+    expect(result.spaces).toEqual([{ id: 1, name: "Default" }]);
+  });
 });

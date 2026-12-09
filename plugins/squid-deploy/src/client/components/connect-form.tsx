@@ -7,13 +7,19 @@ import { ErrorNotice } from "./error-notice.tsx";
 
 export interface IConnectFormProps {
   initialBaseUrl?: string | undefined;
+  initialDefaultSpaceId?: number | undefined;
   statusError?: IApiError | undefined;
   onSuccess: (next: IConnectionStatus) => void;
   onCancel?: (() => void) | undefined;
 }
 
+function normalizeUrlForCompare(value: string): string {
+  return value.trim().replace(/\/+$/u, "").replace(/\/mcp$/iu, "").replace(/\/+$/u, "");
+}
+
 export function ConnectForm({
   initialBaseUrl,
+  initialDefaultSpaceId,
   statusError,
   onSuccess,
   onCancel
@@ -42,9 +48,14 @@ export function ConnectForm({
     setSubmitting(true);
     setFormError(undefined);
     try {
+      const keepDefaultSpace =
+        initialBaseUrl !== undefined &&
+        initialDefaultSpaceId !== undefined &&
+        normalizeUrlForCompare(trimmedUrl) === normalizeUrlForCompare(initialBaseUrl);
       const next = await connectSquid({
         baseUrl: trimmedUrl,
-        apiKey: trimmedKey
+        apiKey: trimmedKey,
+        ...(keepDefaultSpace ? { defaultSpaceId: initialDefaultSpaceId } : {})
       });
       setApiKey("");
       onSuccess(next);

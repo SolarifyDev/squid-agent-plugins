@@ -189,7 +189,6 @@ async function postJsonRpc(
   }
 
   let response: Response;
-  let responseText: string;
   try {
     response = await fetch(endpoint, {
       method: "POST",
@@ -197,7 +196,6 @@ async function postJsonRpc(
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(timeoutMs)
     });
-    responseText = await response.text();
   } catch (error) {
     const raw = error instanceof Error ? error.message : String(error);
     throw new SquidProbeError(
@@ -208,9 +206,11 @@ async function postJsonRpc(
   }
 
   if (response.status === 401) {
+    await response.body?.cancel().catch(() => undefined);
     throw new SquidProbeError("unauthorized", "Squid rejected the API key (HTTP 401).", 401);
   }
   if (response.status === 403) {
+    await response.body?.cancel().catch(() => undefined);
     throw new SquidProbeError(
       "forbidden",
       "Squid refused the request (HTTP 403): insufficient permissions or disallowed origin.",
@@ -218,6 +218,17 @@ async function postJsonRpc(
     );
   }
   if (!response.ok) {
+    let responseText = "";
+    try {
+      responseText = await response.text();
+    } catch (error) {
+      const raw = error instanceof Error ? error.message : String(error);
+      throw new SquidProbeError(
+        "unreachable",
+        redactSecret(`Unable to read Squid MCP error response (${endpoint}): ${raw}`, apiKey),
+        502
+      );
+    }
     const snippet = redactSecret(responseText.trim(), apiKey).slice(0, 300);
     throw new SquidProbeError(
       "invalid_response",
@@ -227,9 +238,20 @@ async function postJsonRpc(
   }
 
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
-  const message = contentType.includes("text/event-stream")
-    ? parseSseResponse(responseText, payload.id, apiKey)
-    : parseJsonResponse(responseText, apiKey);
+  let message: IRpcEnvelope;
+  try {
+    message = contentType.includes("text/event-stream")
+      ? await readSseResponse(response, payload.id, apiKey)
+      : parseJsonResponse(await response.text(), apiKey);
+  } catch (error) {
+    if (error instanceof SquidProbeError) throw error;
+    const raw = error instanceof Error ? error.message : String(error);
+    throw new SquidProbeError(
+      "unreachable",
+      redactSecret(`Unable to read Squid MCP response (${endpoint}): ${raw}`, apiKey),
+      502
+    );
+  }
 
   if (message.error !== undefined) {
     const errRecord = asRecord(message.error);
@@ -264,45 +286,98 @@ function parseJsonResponse(text: string, apiKey: string): IRpcEnvelope {
   }
 }
 
+async function readSseResponse(
+  response: Response,
+  expectedId: unknown,
+  apiKey: string
+): Promise<IRpcEnvelope> {
+  if (response.body === null) {
+    return parseSseResponse(await response.text(), expectedId, apiKey);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value !== undefined) {
+        buffer += decoder.decode(value, { stream: !done });
+      } else if (done) {
+        buffer += decoder.decode();
+      }
+
+      const separator = /\r?\n\r?\n/u;
+      let match = separator.exec(buffer);
+      while (match !== null) {
+        const frame = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
+        const found = matchSseFrame(frame, expectedId);
+        if (found !== undefined) {
+          await reader.cancel().catch(() => undefined);
+          return found;
+        }
+        match = separator.exec(buffer);
+      }
+
+      if (done) {
+        if (buffer.trim().length > 0) {
+          const found = matchSseFrame(buffer, expectedId);
+          if (found !== undefined) return found;
+        }
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  throw new SquidProbeError(
+    "invalid_response",
+    redactSecret("Squid SSE stream ended without a JSON-RPC response.", apiKey),
+    502
+  );
+}
+
+function matchSseFrame(frame: string, expectedId: unknown): IRpcEnvelope | undefined {
+  const dataLines: string[] = [];
+  for (const line of frame.split(/\r?\n/u)) {
+    if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).trimStart());
+    }
+  }
+  if (dataLines.length === 0) return undefined;
+  const raw = dataLines.join("\n").trim();
+  if (raw.length === 0) return undefined;
+
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    for (const item of list) {
+      const record = asRecord(item);
+      if (record === undefined) continue;
+      if (expectedId === undefined || record.id === expectedId) {
+        return record;
+      }
+    }
+  } catch {
+    // Skip non-JSON SSE control frames.
+  }
+  return undefined;
+}
+
 function parseSseResponse(text: string, expectedId: unknown, apiKey: string): IRpcEnvelope {
-  const frames = text.split(/\r?\n\r?\n/u);
-  const messages: IRpcEnvelope[] = [];
-
-  for (const frame of frames) {
-    const dataLines: string[] = [];
-    for (const line of frame.split(/\r?\n/u)) {
-      if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-    if (dataLines.length === 0) continue;
-    const raw = dataLines.join("\n").trim();
-    if (raw.length === 0) continue;
-
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      const list = Array.isArray(parsed) ? parsed : [parsed];
-      for (const item of list) {
-        const record = asRecord(item);
-        if (record !== undefined) messages.push(record);
-      }
-    } catch {
-      // Skip non-JSON SSE control frames.
-    }
+  for (const frame of text.split(/\r?\n\r?\n/u)) {
+    const found = matchSseFrame(frame, expectedId);
+    if (found !== undefined) return found;
   }
 
-  const matched =
-    expectedId !== undefined
-      ? messages.find((item) => item.id === expectedId)
-      : messages[0];
-  if (matched === undefined) {
-    throw new SquidProbeError(
-      "invalid_response",
-      redactSecret("Squid SSE stream ended without a JSON-RPC response.", apiKey),
-      502
-    );
-  }
-  return matched;
+  throw new SquidProbeError(
+    "invalid_response",
+    redactSecret("Squid SSE stream ended without a JSON-RPC response.", apiKey),
+    502
+  );
 }
 
 function extractContextPayload(envelope: IRpcEnvelope): Record<string, unknown> | undefined {

@@ -88,8 +88,8 @@ async function handleRequest(
   if (rejection === 401 || rejection === 403) {
     sendJson(response, rejection, {
       error: {
-        code: rejection === 401 ? "unauthorized" : "forbidden",
-        message: rejection === 401 ? "Authentication required." : "Request forbidden."
+        code: rejection === 401 ? "host_unauthorized" : "host_forbidden",
+        message: rejection === 401 ? "Host authentication required." : "Host request forbidden."
       }
     });
     return;

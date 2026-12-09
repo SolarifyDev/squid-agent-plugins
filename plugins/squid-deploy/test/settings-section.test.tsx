@@ -207,6 +207,29 @@ describe("SettingsSection and BundleSummary", () => {
       await waitFor(() => {
         expect((screen.getByLabelText("Default Space ID") as HTMLInputElement).value).toBe("9");
       });
+
+      // Updating API key on the same URL preserves defaultSpaceId.
+      let connectBody: Record<string, unknown> | undefined;
+      mockFetch({
+        "/squid-deploy-api/status": () => current,
+        "/squid-deploy-api/connect": (init) => {
+          connectBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          return { ...current, mcpMounted: false };
+        }
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Update Config" }));
+      fireEvent.change(screen.getByLabelText("AI Agent API Key"), {
+        target: { value: "squid-rotated-secret" }
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Connect & Save" }));
+
+      await waitFor(() => {
+        expect(connectBody?.defaultSpaceId).toBe(9);
+        expect(
+          screen.getByText("Saved Squid connection, but failed to mount MCP client.")
+        ).toBeTruthy();
+      });
     } finally {
       detachLocale();
     }
