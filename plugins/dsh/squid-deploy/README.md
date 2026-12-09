@@ -20,17 +20,17 @@ English | [简体中文](README.zh-CN.md)
 ## Build and Pack
 
 ```sh
-cd plugins/squid-deploy
+cd plugins/dsh/squid-deploy
 corepack pnpm install --frozen-lockfile
 corepack pnpm run pack:artifact
 ```
 
-The tarball is written to `plugins/squid-deploy/dist/squid-deploy-0.1.0.tgz`.
+The tarball is written to `plugins/dsh/squid-deploy/dist/squid-deploy-0.1.0.tgz`.
 
 ## Install Locally
 
 ```sh
-dsh plugin --profile web add ./plugins/squid-deploy/dist/squid-deploy-0.1.0.tgz
+dsh plugin --profile web add ./plugins/dsh/squid-deploy/dist/squid-deploy-0.1.0.tgz
 dsh web
 ```
 
@@ -49,7 +49,7 @@ export SQUID_SPACE_ID=1
 ## Development
 
 ```sh
-cd plugins/squid-deploy
+cd plugins/dsh/squid-deploy
 corepack pnpm run typecheck
 corepack pnpm test
 corepack pnpm run build

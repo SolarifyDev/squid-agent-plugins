@@ -33,7 +33,7 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/SolarifyDev/squid-agent-plugins",
-    "directory": "plugins/squid-deploy"
+    "directory": "plugins/dsh/squid-deploy"
   },
   "scripts": {
     "build": "node scripts/build.mjs",

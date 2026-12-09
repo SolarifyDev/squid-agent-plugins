@@ -20,17 +20,17 @@
 ## 从源码构建与打包
 
 ```sh
-cd plugins/squid-deploy
+cd plugins/dsh/squid-deploy
 corepack pnpm install --frozen-lockfile
 corepack pnpm run pack:artifact
 ```
 
-打包产物位于 `plugins/squid-deploy/dist/squid-deploy-0.1.0.tgz`。
+打包产物位于 `plugins/dsh/squid-deploy/dist/squid-deploy-0.1.0.tgz`。
 
 ## 本地安装
 
 ```sh
-dsh plugin --profile web add ./plugins/squid-deploy/dist/squid-deploy-0.1.0.tgz
+dsh plugin --profile web add ./plugins/dsh/squid-deploy/dist/squid-deploy-0.1.0.tgz
 dsh web
 ```
 
@@ -49,7 +49,7 @@ export SQUID_SPACE_ID=1
 ## 本地开发
 
 ```sh
-cd plugins/squid-deploy
+cd plugins/dsh/squid-deploy
 corepack pnpm run typecheck
 corepack pnpm test
 corepack pnpm run build

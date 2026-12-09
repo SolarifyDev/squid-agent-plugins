@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 
 const root = resolve(import.meta.dirname, "..");
-const repoSkillSource = resolve(root, "..", "..", "skills", "squid");
+const repoSkillSource = resolve(root, "..", "..", "..", "skills", "squid");
 const manifest = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
 const outputDirectory = resolve(root, "lib");
 const bundledSkillTarget = resolve(root, "skills", "squid");

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { IHostContext, ISkillProvider, ISkillRegistryLike } from "../src/host/context.ts";
 import { BUNDLED_SKILL_RANK, mountSquidSkill } from "../src/host/mount-skills.ts";
 
-const REPO_SKILL_DIR = resolve(fileURLToPath(new URL("../../../skills/squid", import.meta.url)));
+const REPO_SKILL_DIR = resolve(fileURLToPath(new URL("../../../../skills/squid", import.meta.url)));
 
 describe("mountSquidSkill", () => {
   it("registers the bundled squid skill and loads SKILL.md without frontmatter", async () => {
