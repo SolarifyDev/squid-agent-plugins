@@ -1,4 +1,4 @@
-import { resolveHostConfig, type IHostConfig } from "./config.ts";
+import { resolveHostConfig, resolveHostDataDir, type IHostConfig } from "./config.ts";
 import type { IHostContext } from "./context.ts";
 import { CredentialVault } from "./credentials.ts";
 import { registerSquidRoutes } from "./http.ts";
@@ -14,7 +14,8 @@ export type { IHostConfig as Config };
  * initial MCP client mount + tool discovery before opening the first agent turn.
  */
 export async function apply(ctx: IHostContext, config: IHostConfig = {}): Promise<void> {
-  const resolved = resolveHostConfig(config);
+  const dataDir = await resolveHostDataDir(config.dataDir);
+  const resolved = resolveHostConfig({ ...config, dataDir });
   const vault = new CredentialVault();
   const mcp = new McpMountManager(ctx);
   const service = new SquidConnectionService({

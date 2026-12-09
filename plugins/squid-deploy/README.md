@@ -1,10 +1,10 @@
 # squid-deploy
 
-Squid deployment server plugin for **DSH / MetisWork**.
+Squid deployment server plugin for **DSH**.
 
 English | [简体中文](README.zh-CN.md)
 
-`squid-deploy` connects your DSH / MetisWork agent to a [Squid](https://github.com/SolarifyDev/Squid) server with:
+`squid-deploy` connects your DSH agent to a [Squid](https://github.com/SolarifyDev/Squid) server with:
 
 - **Secure API key storage**: stores your AI Agent API key in the macOS Keychain (`squid-deploy`) on macOS or in the DSH `credentials` service on other platforms. Metadata in `connection.json` never stores the API key in plaintext.
 - **Native Streamable HTTP MCP mounting**: automatically mounts `@deepseek-ai/dsh-mcp-client` (`transport: "streamable-http"`, `serverName: "squid"`) pointing at `${SQUID_URL}/mcp` with `X-API-KEY` and optional `X-Space-Id`. Re-mounts cleanly whenever you update credentials or switch default Space.
@@ -14,7 +14,7 @@ English | [简体中文](README.zh-CN.md)
 ## Prerequisites
 
 - Node.js `>= 22.19.0` with Corepack (`pnpm@9`)
-- DSH / MetisWork host with `metiswork` CLI (or DSH plugin loader)
+- A DSH host with the `dsh` CLI (or DSH plugin loader)
 - A reachable Squid server and an **AI agent** API key
 
 ## Build and Pack
@@ -30,8 +30,8 @@ The tarball is written to `plugins/squid-deploy/dist/squid-deploy-0.1.0.tgz`.
 ## Install Locally
 
 ```sh
-metiswork plugin --profile web add ./plugins/squid-deploy/dist/squid-deploy-0.1.0.tgz
-metiswork web
+dsh plugin --profile web add ./plugins/squid-deploy/dist/squid-deploy-0.1.0.tgz
+dsh web
 ```
 
 Then open **Settings → Squid Deploy** (or **设置 → Squid Deploy**) to enter your Squid URL and AI Agent API key, test the connection, and optionally choose a default Space.

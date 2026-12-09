@@ -1,7 +1,7 @@
 {
   "name": "squid-deploy",
   "version": "0.1.0",
-  "description": "Squid deployment plugin for DSH / MetisWork: secure API key storage, Streamable HTTP MCP mount, bundled squid skill, and settings UI.",
+  "description": "Squid deployment plugin for DSH: secure API key storage, Streamable HTTP MCP mount, bundled squid skill, and settings UI.",
   "type": "module",
   "main": "./lib/index.js",
   "files": [
@@ -19,7 +19,6 @@
   "keywords": [
     "dsh",
     "dsh-plugin",
-    "metiswork",
     "squid",
     "deployment",
     "mcp",

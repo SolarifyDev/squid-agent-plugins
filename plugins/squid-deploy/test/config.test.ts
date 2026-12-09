@@ -4,6 +4,7 @@ import {
   normalizeBaseUrl,
   resolveDataDir,
   resolveHostConfig,
+  resolveHostDataDir,
   validateBaseUrl
 } from "../src/host/config.ts";
 
@@ -22,14 +23,56 @@ describe("config", () => {
     expect(validateBaseUrl("https://squid.example.com/")).toBe("https://squid.example.com");
   });
 
-  it("prefers DSH_HOME over METISWORK_HOME and falls back to ~/.metiswork", () => {
-    expect(resolveDataDir({ DSH_HOME: "/tmp/dsh", METISWORK_HOME: "/tmp/mw" }, "/home/u")).toBe(
+  it("uses DSH_HOME when set and falls back to ~/.dsh", () => {
+    expect(resolveDataDir({ DSH_HOME: "/tmp/dsh" }, "/home/u")).toBe(
       "/tmp/dsh/plugins/squid-deploy"
     );
-    expect(resolveDataDir({ METISWORK_HOME: "~/custom-mw" }, "/home/u")).toBe(
-      "/home/u/custom-mw/plugins/squid-deploy"
+    expect(resolveDataDir({ DSH_HOME: "~/custom-dsh" }, "/home/u")).toBe(
+      "/home/u/custom-dsh/plugins/squid-deploy"
     );
-    expect(resolveDataDir({}, "/home/u")).toBe("/home/u/.metiswork/plugins/squid-deploy");
+    expect(resolveDataDir({}, "/home/u")).toBe("/home/u/.dsh/plugins/squid-deploy");
+  });
+
+  it("prefers explicit dataDir, then host @deepseek-ai/dsh-home-paths, then fallback", async () => {
+    expect(
+      await resolveHostDataDir(
+        "~/explicit-dir",
+        {},
+        "/home/u",
+        async () => ({ dshHomePath: () => "/host/plugins/squid-deploy" })
+      )
+    ).toBe("/home/u/explicit-dir");
+
+    expect(
+      await resolveHostDataDir(
+        undefined,
+        {},
+        "/home/u",
+        async () => ({
+          dshHomePath: (...segments: string[]) => `/host-root/${segments.join("/")}`
+        })
+      )
+    ).toBe("/host-root/plugins/squid-deploy");
+
+    expect(
+      await resolveHostDataDir(
+        undefined,
+        {},
+        "/home/u",
+        async () => ({ resolveDshHome: () => "/host-alt" })
+      )
+    ).toBe("/host-alt/plugins/squid-deploy");
+
+    expect(
+      await resolveHostDataDir(
+        undefined,
+        { DSH_HOME: "/tmp/fallback-dsh" },
+        "/home/u",
+        async () => {
+          throw new Error("not installed");
+        }
+      )
+    ).toBe("/tmp/fallback-dsh/plugins/squid-deploy");
   });
 
   it("resolves env and config fallbacks and defaults skills to true", () => {
