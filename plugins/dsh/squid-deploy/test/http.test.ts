@@ -9,16 +9,16 @@ const servers: Server[] = [];
 
 async function startTestHttp(
   service: ISquidServiceLike,
-  rejection?: 401 | 403
+  rejection?: 401 | 403 | "missing_guard"
 ): Promise<string> {
   const handler = createSquidRequestHandler({
     service,
-    getConnectionGuard: () =>
-      rejection === undefined
-        ? undefined
-        : {
-            requestRejection: () => rejection
-          }
+    getConnectionGuard: () => {
+      if (rejection === "missing_guard") return undefined;
+      return {
+        requestRejection: () => rejection
+      };
+    }
   });
   const server = createServer((req, res) => {
     void handler(req, res);
@@ -62,6 +62,41 @@ describe("Squid HTTP routes", () => {
     const res = await fetch(`${url}/squid-deploy-api/status`);
     expect(res.status).toBe(401);
     expect(await res.json()).toMatchObject({ error: { code: "host_unauthorized" } });
+
+    const missingGuardUrl = await startTestHttp(service, "missing_guard");
+    const missingGuardRes = await fetch(`${missingGuardUrl}/squid-deploy-api/status`);
+    expect(missingGuardRes.status).toBe(503);
+    expect(await missingGuardRes.json()).toMatchObject({
+      error: { code: "host_guard_unavailable" }
+    });
+  });
+
+  it("rejects POST requests without application/json Content-Type with 415", async () => {
+    const service: ISquidServiceLike = {
+      status: async () => baseStatus,
+      connect: async () => baseStatus,
+      testConnection: async () => baseStatus,
+      switchSpace: async () => baseStatus,
+      disconnect: async () => baseStatus
+    };
+
+    const url = await startTestHttp(service);
+
+    const formRes = await fetch(`${url}/squid-deploy-api/connect`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "baseUrl=http://evil.local"
+    });
+    expect(formRes.status).toBe(415);
+    expect(await formRes.json()).toMatchObject({
+      error: { code: "unsupported_media_type" }
+    });
+
+    const textRes = await fetch(`${url}/squid-deploy-api/disconnect`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" }
+    });
+    expect(textRes.status).toBe(415);
   });
 
   it("handles status, connect, space, test, disconnect, and error codes with no-store", async () => {

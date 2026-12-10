@@ -497,10 +497,25 @@ No documented skills folder. Unverified: Continue documents \`requestOptions.hea
   return { title: "Continue", install: templateLink(continueTemplate), skill: "None documented", section };
 }
 
+// ── DSH ──────────────────────────────────────────────────────────────
+
+const dshPluginDir = "plugins/dsh/squid-deploy";
+
+function dshHarness(): Harness {
+  const version = (JSON.parse(readText(`${dshPluginDir}/package.json`)) as { version: string }).version;
+  const tarball = `squid-deploy-${version}.tgz`;
+  const section = `Install the \`squid-deploy\` plugin from [\`${dshPluginDir}\`](${dshPluginDir}):
+
+${fence("sh", `cd ${dshPluginDir}\ncorepack pnpm install --frozen-lockfile\ncorepack pnpm run pack:artifact\ndsh plugin --profile web add ./dist/${tarball}`)}
+Configure your Squid URL and AI agent API key in **Settings → Squid Deploy**. The plugin keeps the key in the macOS Keychain (or the DSH \`credentials\` service on other platforms), mounts Squid's Streamable HTTP MCP server directly, and registers the bundled \`squid\` skill. See [\`${dshPluginDir}/README.md\`](${dshPluginDir}/README.md) for details and environment-variable fallback.
+`;
+  return { title: "DSH", install: `Plugin: [\`${dshPluginDir}\`](${dshPluginDir})`, skill: "In the plugin", section };
+}
+
 // ── README sections ──────────────────────────────────────────────────
 
 // Lead with the most used harnesses; the table and the sections follow this order.
-const harnesses: ((ctx: Context) => Harness)[] = [claudeCodeHarness, codexHarness, copilotHarness, cursorHarness, antigravityHarness, geminiHarness, opencodeHarness, gooseHarness, clineHarness, continueHarness];
+const harnesses: ((ctx: Context) => Harness)[] = [claudeCodeHarness, codexHarness, copilotHarness, cursorHarness, antigravityHarness, geminiHarness, dshHarness, opencodeHarness, gooseHarness, clineHarness, continueHarness];
 
 // GitHub's heading anchor: lowercase, punctuation dropped, each space a hyphen ("VS Code / Copilot" → "vs-code--copilot").
 function anchor(title: string): string {
@@ -520,7 +535,7 @@ ${fence("sh", `git clone --depth 1 ${ctx.pkg.repository}\ncp -R squid-agent-plug
 
 function installSection(ctx: Context): string {
   const rendered = harnesses.map((harness) => harness(ctx));
-  const intro = `Snippets point at \`${ctx.server.url}\`; replace it with your \`${urlVariable(ctx.template)}\`. Each reads the key from ${envVarList(ctx.server)} at connect time, except Antigravity, which goes through the ${bridgeLink("local bridge")}.\n`;
+  const intro = `Snippets point at \`${ctx.server.url}\`; replace it with your \`${urlVariable(ctx.template)}\`. Each reads the key from ${envVarList(ctx.server)} at connect time, except Antigravity, which goes through the ${bridgeLink("local bridge")}, and DSH, which stores it in the plugin's credential vault.\n`;
   const sections = rendered.map((h) => `### ${h.title}\n\n${h.section}`);
   return [harnessTable(rendered), intro, skillByHand(ctx), ...sections].join("\n");
 }

@@ -445,4 +445,67 @@ describe("SquidConnectionService", () => {
     await service.onCredentialStoreAttached();
     expect(mountedConfigs).toHaveLength(1);
   });
+
+  it("restores previous non-macOS credential when connect fails writing connection.json", async () => {
+    const dataDir = makeTempDir();
+    const disabledKeychain: IKeychainAdapter = {
+      isAvailable: () => false,
+      saveSecret: async () => "",
+      readSecret: async () => undefined,
+      deleteSecret: async () => undefined
+    };
+    const records = new Map<string, unknown>();
+    const provider = {
+      readRecord: async (key: string) => records.get(key),
+      modifyRecord: async (key: string, mutate: (cur: unknown) => Promise<unknown>) => {
+        const next = await mutate(records.get(key));
+        records.set(key, next);
+        return next;
+      },
+      deleteRecord: async (key: string) => {
+        records.delete(key);
+      }
+    };
+
+    const vault = new CredentialVault(disabledKeychain);
+    vault.attachProvider(provider);
+    const { manager } = makeMountManager();
+
+    const service = new SquidConnectionService({
+      config: { defaultBaseUrl: "", dataDir, skills: true },
+      vault,
+      mcp: manager,
+      probe: fakeProbe
+    });
+
+    await service.connect({
+      baseUrl: "https://first.squid.local",
+      apiKey: "squid-first-working-key"
+    });
+
+    // Make writing connection.json fail on the second connect by making dataDir read-only.
+    const { chmodSync } = await import("node:fs");
+    chmodSync(dataDir, 0o500);
+    try {
+      await expect(
+        service.connect({
+          baseUrl: "https://second.squid.local",
+          apiKey: "squid-second-failing-key"
+        })
+      ).rejects.toThrow();
+    } finally {
+      chmodSync(dataDir, 0o700);
+    }
+
+    const restored = await service.status();
+    expect(restored.connected).toBe(true);
+    expect(restored.baseUrl).toBe("https://first.squid.local");
+    expect(records.get("squid-deploy/api-key")).toEqual({
+      kind: "grant",
+      payload: {
+        baseUrl: "https://first.squid.local",
+        apiKey: "squid-first-working-key"
+      }
+    });
+  });
 });

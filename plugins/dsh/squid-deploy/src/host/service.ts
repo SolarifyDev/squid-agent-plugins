@@ -119,6 +119,10 @@ export class SquidConnectionService {
       });
 
       const previousState = await readConnectionState(this.#config.dataDir);
+      const previousSecret =
+        previousState !== undefined && previousState.credentialRecord === true
+          ? await this.#vault.read(previousState).catch(() => undefined)
+          : undefined;
       const reference = await this.#vault.save({ baseUrl, apiKey });
 
       const effectiveSpaceId = requestedSpaceId ?? probed.defaultSpaceId;
@@ -133,7 +137,15 @@ export class SquidConnectionService {
       try {
         await writeConnectionState(this.#config.dataDir, nextState);
       } catch (error) {
-        await this.#vault.delete(reference).catch(() => undefined);
+        if (
+          "credentialRecord" in reference &&
+          previousState?.credentialRecord === true &&
+          previousSecret !== undefined
+        ) {
+          await this.#vault.save(previousSecret).catch(() => undefined);
+        } else {
+          await this.#vault.delete(reference).catch(() => undefined);
+        }
         throw error;
       }
 

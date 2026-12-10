@@ -84,7 +84,18 @@ async function handleRequest(
   request: IncomingMessage,
   response: ServerResponse
 ): Promise<void> {
-  const rejection = getConnectionGuard()?.requestRejection({ headers: request.headers });
+  const guard = getConnectionGuard();
+  if (guard === undefined) {
+    sendJson(response, 503, {
+      error: {
+        code: "host_guard_unavailable",
+        message: "Host connection guard is not ready yet."
+      }
+    });
+    return;
+  }
+
+  const rejection = guard.requestRejection({ headers: request.headers });
   if (rejection === 401 || rejection === 403) {
     sendJson(response, rejection, {
       error: {
@@ -97,6 +108,16 @@ async function handleRequest(
 
   const pathname = extractSubPath(request.url);
   const method = (request.method ?? "GET").toUpperCase();
+
+  if (method === "POST" && !isJsonContentType(request.headers["content-type"])) {
+    sendJson(response, 415, {
+      error: {
+        code: "unsupported_media_type",
+        message: "Content-Type must be application/json."
+      }
+    });
+    return;
+  }
 
   try {
     if (method === "GET" && pathname === "/status") {
@@ -209,6 +230,13 @@ function errorStatusOf(error: unknown): number {
     return error.status;
   }
   return 500;
+}
+
+function isJsonContentType(raw: string | string[] | undefined): boolean {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== "string") return false;
+  const essence = value.split(";")[0]?.trim().toLowerCase();
+  return essence === "application/json";
 }
 
 function isWebServer(value: unknown): value is IWebServerLike {

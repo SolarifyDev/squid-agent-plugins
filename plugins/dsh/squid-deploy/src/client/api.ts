@@ -73,6 +73,8 @@ async function request(
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
+  const requestBody = method === "POST" ? (body ?? {}) : undefined;
+
   let response: Response;
   try {
     response = await fetch(path, {
@@ -80,10 +82,10 @@ async function request(
       credentials: "same-origin",
       cache: "no-store",
       headers:
-        body === undefined
-          ? { accept: "application/json" }
-          : { accept: "application/json", "content-type": "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        method === "POST"
+          ? { accept: "application/json", "content-type": "application/json" }
+          : { accept: "application/json" },
+      ...(requestBody === undefined ? {} : { body: JSON.stringify(requestBody) }),
       signal: controller.signal
     });
   } catch (cause) {
