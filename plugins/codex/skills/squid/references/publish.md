@@ -14,7 +14,7 @@ Publishing takes a build from the user's machine to a running deployment in one 
 
 ## 1. Build the artifact
 
-- Build with the repository's own tooling. Package the output as one `.zip` or `.tar.gz`; include a `Dockerfile`, `index.html`, `package.json` or `squid.yaml` at its root when the app has one, since detection reads them.
+- Build with the repository's own tooling. Package the output as one `.zip` or `.tar.gz`; include a `Dockerfile`, `index.html`, `package.json` or `squid.yaml` at its root when the app has one, since detection reads them. On macOS, prefer `.zip` (or strip macOS extended attributes when running `tar`) so AppleDouble (`._*`) metadata files are not included in the archive.
 - With a shell, get the exact size in bytes and the SHA-256 of that file (`wc -c`, `sha256sum` or `shasum -a 256`). Do not estimate either.
 - Choose a `packageId`: the app's name, the same for every later version. Pass `version` (the build's own, or one you choose); without it Squid takes the next version by the package's version rule, and only the upload's answer tells you which.
 

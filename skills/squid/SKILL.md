@@ -64,7 +64,7 @@ If a result has `truncated: true`, you saw only part of it: narrow the call (`ta
 
 No tool changes a deployment directly. Every change is a previewed plan, then an apply. (The direct calls are `squid_prepare_package_upload`, which only issues an upload URL, and the reads.)
 
-1. **Preview** with `squid_preview_plan` (one or more `operations`) or a curated `squid_plan_*` tool. Previews write nothing.
+1. **Preview** with `squid_preview_plan` (one or more `operations`) or a curated `squid_plan_*` tool. Previews write nothing. Every operation in `squid_preview_plan` — even a single-operation plan — **must** include a lowercase `ref` matching `^[a-z][a-z0-9_-]{0,31}$` (for example `"op"`).
 2. **Check the result.** If any operation has `blockers`, there is no `token` and no `applyWith`: explain the blockers, fix the input and preview again. If `secretsNeeded` is not empty, follow section 6.
 3. **Show the user** the plan: `risk` (`Low`, `Medium` or `High`), `requiresConfirmation`, and for each operation its `summary`, `details`, `targets`, `riskReasons` (protected environments) and `diff`. Never show the `token`.
 4. **Apply** with `squid_apply_plan`, passing the preview's `applyWith` object exactly as given (it holds `token`, `operations` and `spaceId`), before `expiresAt`. Do not rebuild or edit it. Apply a High-risk plan only after the user says yes in this conversation, whatever the harness permission settings allow.

@@ -29,12 +29,13 @@ Never put the key in a harness's config file. The configs below read it from `SQ
 | [Cursor](#cursor) | [Add to Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=squid&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0OjUwMDAvbWNwIiwiaGVhZGVycyI6eyJYLUFQSS1LRVkiOiIke2VudjpTUVVJRF9BUElfS0VZfSJ9fQ%3D%3D) or [`templates/cursor.json`](templates/cursor.json) | `~/.cursor/skills/squid` |
 | [Antigravity](#antigravity) | [`templates/antigravity.json`](templates/antigravity.json) via the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key) | `~/.gemini/config/skills/squid` |
 | [Gemini CLI](#gemini-cli) | Extension: `gemini extensions install https://github.com/SolarifyDev/squid-agent-plugins` | In the extension |
+| [DSH](#dsh) | Plugin: [`plugins/dsh/squid-deploy`](plugins/dsh/squid-deploy) | In the plugin |
 | [OpenCode](#opencode) | [`templates/opencode.json`](templates/opencode.json) | `~/.agents/skills/squid` |
 | [Goose](#goose) | [`templates/goose.yaml`](templates/goose.yaml) | `~/.agents/skills/squid` |
 | [Cline](#cline) | [`templates/cline.json`](templates/cline.json) | `~/.cline/skills/squid` |
 | [Continue](#continue) | [`templates/continue.yaml`](templates/continue.yaml) | None documented |
 
-Snippets point at `http://localhost:5000/mcp`; replace it with your `SQUID_URL`. Each reads the key from `SQUID_API_KEY` at connect time, except Antigravity, which goes through the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key).
+Snippets point at `http://localhost:5000/mcp`; replace it with your `SQUID_URL`. Each reads the key from `SQUID_API_KEY` at connect time, except Antigravity, which goes through the [local bridge](#local-bridge-for-harnesses-that-cant-send-the-key), and DSH, which stores it in the plugin's credential vault.
 
 To add the skill by hand, copy the folder into the path the table names:
 
@@ -165,6 +166,19 @@ gemini mcp add --scope user --transport http --header 'X-API-KEY: ${SQUID_API_KE
 ```
 
 MCP servers stay disabled in folders Gemini CLI does not trust. Google stopped serving Gemini CLI to Google AI Pro, Ultra and free individual accounts on June 18, 2026; it still runs with a paid Gemini API key ([announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)).
+
+### DSH
+
+Install the `squid-deploy` plugin from [`plugins/dsh/squid-deploy`](plugins/dsh/squid-deploy):
+
+```sh
+cd plugins/dsh/squid-deploy
+corepack pnpm install --frozen-lockfile
+corepack pnpm run pack:artifact
+dsh plugin --profile web add ./dist/squid-deploy-0.1.0.tgz
+```
+
+Replace `web` with your profile name (such as `desktop` for the desktop app). Configure your Squid URL and AI agent API key in **Settings → Squid Deploy**. The plugin keeps the key in the macOS Keychain (or the DSH `credentials` service on other platforms), mounts Squid's Streamable HTTP MCP server directly, and registers the bundled `squid` skill. See [`plugins/dsh/squid-deploy/README.md`](plugins/dsh/squid-deploy/README.md) for details and environment-variable fallback.
 
 ### OpenCode
 
