@@ -507,7 +507,7 @@ function dshHarness(): Harness {
   const section = `Install the \`squid-deploy\` plugin from [\`${dshPluginDir}\`](${dshPluginDir}):
 
 ${fence("sh", `cd ${dshPluginDir}\ncorepack pnpm install --frozen-lockfile\ncorepack pnpm run pack:artifact\ndsh plugin --profile web add ./dist/${tarball}`)}
-Configure your Squid URL and AI agent API key in **Settings → Squid Deploy**. The plugin keeps the key in the macOS Keychain (or the DSH \`credentials\` service on other platforms), mounts Squid's Streamable HTTP MCP server directly, and registers the bundled \`squid\` skill. See [\`${dshPluginDir}/README.md\`](${dshPluginDir}/README.md) for details and environment-variable fallback.
+Replace \`web\` with your profile name (such as \`desktop\` for the desktop app). Configure your Squid URL and AI agent API key in **Settings → Squid Deploy**. The plugin keeps the key in the macOS Keychain (or the DSH \`credentials\` service on other platforms), mounts Squid's Streamable HTTP MCP server directly, and registers the bundled \`squid\` skill. See [\`${dshPluginDir}/README.md\`](${dshPluginDir}/README.md) for details and environment-variable fallback.
 `;
   return { title: "DSH", install: `Plugin: [\`${dshPluginDir}\`](${dshPluginDir})`, skill: "In the plugin", section };
 }

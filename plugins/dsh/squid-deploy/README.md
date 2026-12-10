@@ -34,7 +34,7 @@ dsh plugin --profile web add ./plugins/dsh/squid-deploy/dist/squid-deploy-0.1.0.
 dsh web
 ```
 
-Then open **Settings → Squid Deploy** (or **设置 → Squid Deploy**) to enter your Squid URL and AI Agent API key, test the connection, and optionally choose a default Space.
+Replace `web` with your target profile name (for example `desktop` when installing into the desktop app). Then open **Settings → Squid Deploy** (or **设置 → Squid Deploy**) to enter your Squid URL and AI Agent API key, test the connection, and optionally choose a default Space.
 
 ## Headless / Environment Configuration
 

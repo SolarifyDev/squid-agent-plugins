@@ -34,7 +34,7 @@ dsh plugin --profile web add ./plugins/dsh/squid-deploy/dist/squid-deploy-0.1.0.
 dsh web
 ```
 
-安装完成后，打开 **设置 → Squid Deploy**（英文界面为 **Settings → Squid Deploy**），填写 Squid 服务器地址与 AI Agent API Key，测试连接并按需选择默认 Space。
+若安装到桌面端或自定义 profile，可将命令中的 `web` 替换为对应 profile 名（例如 `desktop`）。安装完成后，打开 **设置 → Squid Deploy**（英文界面为 **Settings → Squid Deploy**），填写 Squid 服务器地址与 AI Agent API Key，测试连接并按需选择默认 Space。
 
 ## 无界面 / 环境变量配置
 

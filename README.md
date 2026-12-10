@@ -178,7 +178,7 @@ corepack pnpm run pack:artifact
 dsh plugin --profile web add ./dist/squid-deploy-0.1.0.tgz
 ```
 
-Configure your Squid URL and AI agent API key in **Settings → Squid Deploy**. The plugin keeps the key in the macOS Keychain (or the DSH `credentials` service on other platforms), mounts Squid's Streamable HTTP MCP server directly, and registers the bundled `squid` skill. See [`plugins/dsh/squid-deploy/README.md`](plugins/dsh/squid-deploy/README.md) for details and environment-variable fallback.
+Replace `web` with your profile name (such as `desktop` for the desktop app). Configure your Squid URL and AI agent API key in **Settings → Squid Deploy**. The plugin keeps the key in the macOS Keychain (or the DSH `credentials` service on other platforms), mounts Squid's Streamable HTTP MCP server directly, and registers the bundled `squid` skill. See [`plugins/dsh/squid-deploy/README.md`](plugins/dsh/squid-deploy/README.md) for details and environment-variable fallback.
 
 ### OpenCode
 
