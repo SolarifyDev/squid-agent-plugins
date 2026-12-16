@@ -1451,7 +1451,7 @@ class LocalMcpServer {
 
   static async start()                          {
     let self                            ;
-    const server = createServer((req, res) => void self?.handle(req, res).catch(() => res.headersSent || notFound(res)));
+    const server = createServer((req, res) => void self?.handle(req, res).catch(() => (res.headersSent ? res.end() : res.writeHead(500).end())));
     await new Promise      ((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
     self = new LocalMcpServer(server, (server.address()               ).port);
     return self;

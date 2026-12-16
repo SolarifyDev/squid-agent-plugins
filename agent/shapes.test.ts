@@ -85,3 +85,22 @@ test("a call reported as a command cannot become a Squid tool by what a later me
     assert.equal(ask({ options: allow, toolCall: relabelled, _meta: { is_mcp_tool_approval: true } }).allow, false, id);
   }
 });
+
+// ── What a tool may rewrite ──────────────────────────────────────────
+
+test("Claude Code and Codex may write the server name with its characters rewritten (dashes to underscores): still this session's server", () => {
+  const rewritten = S.replace(/[^A-Za-z0-9_]/g, "_");
+
+  const claude = session("claude-code");
+  assert.equal(claude.isSquid({ sessionUpdate: "tool_call", toolCallId: "n1", name: `mcp__${rewritten}__${T}`, title: `${rewritten}: ${T}`, kind: "other" }), true);
+
+  const codex = session("codex");
+  assert.equal(codex.isSquid({ sessionUpdate: "tool_call", toolCallId: "n2", kind: "execute", title: `${rewritten}: ${T}`, rawInput: { server: rewritten, tool: T, arguments: {} } }), true);
+  assert.equal(codex.isSquid({ sessionUpdate: "tool_call", toolCallId: "n3", kind: "execute", title: "x", rawInput: { server: "squid_run_ffffffff", tool: T, arguments: {} } }), false, "another server");
+});
+
+test("Gemini CLI does not get that latitude: its server name must be exactly ours", () => {
+  const gemini = session("gemini-cli");
+
+  assert.equal(gemini.ask({ options: allow, toolCall: { toolCallId: "g9", status: "pending", title: "x", kind: "other", _meta: { "gemini-cli": { mcp: { server_name: S.replace(/-/g, "_"), tool_name: T } } } } }).allow, false);
+});
