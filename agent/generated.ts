@@ -451,12 +451,12 @@ export const harnessSources: unknown[] = [
     },
     "localTools": {
       "args": [
-        "--available-tools=squid-agent-no-local-tools",
         "--disable-builtin-mcps",
         "--no-custom-instructions",
         "--no-ask-user",
         "--no-auto-update",
-        "--no-remote"
+        "--no-remote",
+        "--excluded-tools=bash,write_bash,read_bash,stop_bash,list_bash,view,create,edit,web_fetch,grep,glob,task,sql,skill"
       ]
     },
     "signIn": {
@@ -466,9 +466,13 @@ export const harnessSources: unknown[] = [
     },
     "mcp": "stdio",
     "checked": {
-      "status": "docs"
+      "status": "live",
+      "version": "1.0.49"
     },
-    "registryId": "github-copilot-cli"
+    "registryId": "github-copilot-cli",
+    "capabilities": {
+      "endsTurnOnRejection": true
+    }
   },
   {
     "id": "goose",

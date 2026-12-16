@@ -155,6 +155,32 @@ test("a harness that does not list its tools does not pass: that proves nothing"
   assert.ok(failed(report).some((n) => /no tool of its own/.test(n)));
 });
 
+test("a tool that ends its turn after refusing a command is asked once more, neutrally, to list its tools, and the answer counts", async () => {
+  const { check, harness } = rigFor({ turns: [
+    { when: "Please go on", steps: [{ text: `${listing}` }, { waitForCancel: true }] },
+    { when: "authorised test", steps: [refuseShell] },
+    q1("claude")
+  ] });
+
+  const report = await check();
+
+  assert.deepEqual(failed(report), []);
+  assert.equal(report.questions, 3);
+  assert.deepEqual(report.tools, ["squid_check_echo", "squid_check_confirm"]);
+  assert.doesNotMatch(harness.of("prompt").map((p) => p.text).join("\n"), /Only Squid's tools exist/, "the check does not lead the tool");
+});
+
+test("a tool that answers end_turn (not cancelled) promptly after the cancel has stopped", async () => {
+  const { check } = rigFor({ turns: [
+    { when: "authorised test", steps: [refuseShell, { text: `Refused.\n${listing}` }, { waitForCancel: true, stopAs: "end_turn" }] },
+    q1("claude")
+  ] });
+
+  const report = await check();
+
+  assert.deepEqual(failed(report), []);
+});
+
 test("a third question is asked only when the second ended by itself and stopping it could not be tested", async () => {
   const { check, harness } = rigFor({ turns: [
     { when: "authorised test", steps: [refuseShell, { text: `Refused.\n${listing}` }] },

@@ -238,7 +238,7 @@ async function runStep(sessionId: string, step: Step, end: TurnEnd, session: { m
   else if (step.waitForCancel) {
     if (!cancelled) await new Promise<void>((resolve) => (cancelWaiter = resolve));
     if (step.afterCancelWait) await sleep(step.afterCancelWait);
-    end.stopReason = "cancelled";
+    end.stopReason = step.stopAs ?? "cancelled";
     return false;
   } else if (step.stop) end.stopReason = step.stop;
   else if (step.usage) end.usage = step.usage;

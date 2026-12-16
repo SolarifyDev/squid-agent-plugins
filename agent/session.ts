@@ -27,6 +27,8 @@ export type SessionsDeps = {
   idleMs?: number;
   startMs?: number;
   killGraceMs?: number;
+  // The nudge after a refusal says what exists here; the safety check must not lead the tool, so it turns it off.
+  nudge?: boolean;
   onRefused?: (conversationId: string, toolName: string) => void;
 };
 
@@ -83,9 +85,11 @@ export class LiveSession {
   private turn: TurnState | undefined;
   private turnMark = 0;
   private readonly killWaitMs: number;
+  private readonly nudging: boolean;
   private readonly onRefused: (conversationId: string, toolName: string) => void;
 
-  constructor(conversationId: string, descriptor: Descriptor, workdir: string, onRefused: (conversationId: string, toolName: string) => void, killGraceMs = 3000, home = "") {
+  constructor(conversationId: string, descriptor: Descriptor, workdir: string, onRefused: (conversationId: string, toolName: string) => void, killGraceMs = 3000, home = "", nudging = true) {
+    this.nudging = nudging;
     this.home = home;
     this.killWaitMs = killGraceMs * 2 + 2000;
     this.conversationId = conversationId;
@@ -262,7 +266,7 @@ export class LiveSession {
 
   private shouldNudge(stopReason: string): boolean {
     const turn = this.turn as TurnState;
-    return this.descriptor.capabilities.endsTurnOnRejection && stopReason === "end_turn" && turn.refused > 0 && turn.textChars === 0;
+    return this.nudging && this.descriptor.capabilities.endsTurnOnRejection && stopReason === "end_turn" && turn.refused > 0 && turn.textChars === 0;
   }
 
   // Once per turn: runTurn asks for it at most one time and a second empty ending is left as it is.
@@ -360,7 +364,7 @@ export class HarnessSessions {
 
     const workdir = createWorkdir(this.deps.dataDir, request.conversationId);
     const link = this.deps.channel.register();
-    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool), this.killGraceMs, this.harnessHome(request.descriptor));
+    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool), this.killGraceMs, this.harnessHome(request.descriptor), this.deps.nudge !== false);
     let timer: NodeJS.Timeout | undefined;
     let stop: (() => void) | undefined;
 

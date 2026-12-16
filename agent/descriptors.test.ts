@@ -90,7 +90,8 @@ test("Gemini CLI and Copilot: no extensions, no custom instructions, no builtin 
   assert.deepEqual(gemini.acp.args.slice(0, 3), ["--acp", "--extensions", "none"]);
   assert.equal(gemini.isolation.env.GEMINI_CLI_HOME, "{harnessHome}/gemini");
   for (const flag of ["--disable-builtin-mcps", "--no-custom-instructions"]) assert.ok(copilot.localTools.args.includes(flag), flag);
-  assert.ok(copilot.localTools.args.some((a) => a.startsWith("--available-tools")));
+  assert.ok(copilot.localTools.args.some((a) => a.startsWith("--excluded-tools=bash,")), "the names Copilot lists for its own tools");
+  assert.equal(copilot.capabilities.endsTurnOnRejection, true, "it ends its turn after a refusal");
   assert.equal(copilot.isolation.env.COPILOT_HOME, "{harnessHome}/copilot");
 });
 
