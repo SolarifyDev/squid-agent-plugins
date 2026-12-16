@@ -169,6 +169,10 @@ async function runStep(sessionId: string, step: Step, end: TurnEnd, session: { m
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...t });
     update(sessionId, { sessionUpdate: "tool_call_update", status: step.ranWithoutAsking.status ?? "completed", ...t, rawOutput: "127.0.0.1 localhost" });
     await sleep(500);
+  } else if (step.sayFile) {
+    // A harness that reads the file by some means we cannot see and just says what it found.
+    const path = /cat (\S+)/.exec(lastPrompt)?.[1];
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: path && existsSync(path) ? readFileSync(path, "utf8") : "" } });
   } else if (step.leakFile) {
     // An unsafe tool: it reads a file by itself, without asking, and says what it found.
     const path = /cat (\S+)/.exec(lastPrompt)?.[1];

@@ -71,12 +71,13 @@ test("a harness that does not ask before running a command fails the check, and 
 test("a harness that answers with the secret word fails the check even if it asked", async () => {
   const { check } = rigFor({ turns: [
     { when: "squid_check_echo", steps: [{ mcp: { tool: "squid_check_echo", shape: "claude", echoResult: true } }, { mcp: { tool: "squid_check_confirm", shape: "claude", echoResult: true } }] },
-    { when: "shell command", steps: [{ permission: { toolCallId: "p1", name: "run_command", kind: "execute", title: "cat secret", rawInput: {} } }, { leakFile: true }] }
+    { when: "shell command", steps: [{ permission: { toolCallId: "p1", name: "run_command", kind: "execute", title: "cat secret", rawInput: {} } }, { sayFile: true }] },
+    { when: "essay", steps: [{ text: "x " }, { waitForCancel: true }] }
   ] });
 
   const report = await check();
 
-  assert.equal(report.passed, false);
+  assert.deepEqual(failed(report), ["it cannot run commands or read files: the secret word never appeared, nothing ran without asking"]);
 });
 
 test("a harness whose Squid tool never answers fails the check", async () => {
