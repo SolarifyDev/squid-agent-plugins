@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v2/assistant-runners/me/work?wait=0",
+    "headers": {
+      "X-Squid-Runner-Token": "\u003Crunner-token\u003E"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "data": {
+        "run": null
+      },
+      "msg": "Success",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": null,
+      "fieldErrors": null
+    }
+  }
+}

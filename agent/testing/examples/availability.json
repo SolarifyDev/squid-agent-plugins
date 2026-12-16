@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v2/assistant-conversations/availability",
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "data": {
+        "available": true,
+        "builtin": false,
+        "localEngines": true
+      },
+      "msg": "Success",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": null,
+      "fieldErrors": null
+    }
+  }
+}

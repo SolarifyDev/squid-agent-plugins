@@ -1,0 +1,21 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v2/assistant-runners/me/work?wait=0",
+    "headers": {
+      "X-Squid-Runner-Token": "\u003Crunner-token\u003E"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "body": {
+      "msg": "The runner token is not valid.",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": "RunnerTokenInvalid",
+      "fieldErrors": null
+    }
+  }
+}

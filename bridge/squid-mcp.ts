@@ -3,26 +3,22 @@
 // The key comes from SQUID_API_KEY or from a credentials file written by `login`; it never appears in the harness's config.
 // Usage: node bridge/squid-mcp.ts --help
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, chmodSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { createInterface } from "node:readline";
 import { createInterface as createPromptInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
+import { type Message, type Hooks, HttpError, UsageError, createSession, redactSecrets, ensurePrivate, writePrivateFile, runLines } from "./forwarding.ts";
 
 type Profile = { url: string; apiKey: string; spaceId?: number };
 type Credentials = Record<string, Profile>;
 type Options = { command: string; profile?: string; url?: string; space?: string };
 type Connection = { endpoint: string; apiKey: string; spaceId?: number };
-type JsonRpcId = string | number | null;
-type Message = { jsonrpc?: string; id?: JsonRpcId; method?: string; result?: { protocolVersion?: string } };
-type Reply = Message | Message[];
 
 const defaultProfile = "default";
 const latestProtocolVersion = "2025-11-25";
-const serverError = -32000;
-const parseError = -32700;
 const unauthorized = "Squid rejected the API key — run `squid-mcp login` or check SQUID_API_KEY";
 const forbidden = "Squid refused the request (HTTP 403): the key lacks the permission, or the request's origin is not allowed";
 const bridgeVersion = (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8")) as { version: string }).version;
@@ -40,38 +36,16 @@ login asks for the key without echoing it, checks it against Squid and saves the
 // Values never written to stdout or stderr: every API key this process has seen.
 const secrets: string[] = [];
 
-// The protocol version the initialize result agreed on, sent as MCP-Protocol-Version on every later request,
-// and the initialize still in flight, which every later message waits for so it goes out with that version.
-const session: { protocolVersion?: string; initializing?: Promise<void> } = {};
-
-class UsageError extends Error {}
-
-class HttpError extends Error {
-  readonly status: number;
-
-  constructor(status: number, body: string) {
-    super(`HTTP ${status}${body ? `: ${body}` : ""}`);
-    this.status = status;
-  }
-}
+const session = createSession();
 
 // ── Output ───────────────────────────────────────────────────────────
 
 function redact(text: string): string {
-  return secrets.filter(Boolean).reduce((result, secret) => result.split(secret).join("[redacted]"), text);
+  return redactSecrets(secrets, text);
 }
 
 function logDiagnostic(text: string): void {
   process.stderr.write(`squid-mcp: ${redact(text)}\n`);
-}
-
-// One write per message keeps each line whole while concurrent requests answer in any order.
-function writeMessage(message: Reply): void {
-  process.stdout.write(`${JSON.stringify(message)}\n`);
-}
-
-function errorReply(id: JsonRpcId, code: number, message: string): Message {
-  return { jsonrpc: "2.0", id, error: { code, message: redact(message) } } as Message;
 }
 
 // ── Credentials ──────────────────────────────────────────────────────
@@ -79,14 +53,6 @@ function errorReply(id: JsonRpcId, code: number, message: string): Message {
 function credentialsPath(): string {
   if (process.platform === "win32") return join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "squid", "credentials.json");
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "squid", "credentials.json");
-}
-
-// Like ssh with a private key: a credentials file other users can read is refused, not used.
-function ensurePrivate(path: string): void {
-  if (process.platform === "win32") return;
-
-  if ((statSync(path).mode & 0o077) !== 0)
-    throw new UsageError(`${path} is readable by other users; run \`chmod 600 ${path}\``);
 }
 
 function readCredentials(): Credentials {
@@ -98,10 +64,7 @@ function readCredentials(): Credentials {
 }
 
 function writeCredentials(credentials: Credentials): void {
-  const path = credentialsPath();
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, `${JSON.stringify(credentials, null, 2)}\n`, { mode: 0o600 });
-  if (process.platform !== "win32") chmodSync(path, 0o600);
+  writePrivateFile(credentialsPath(), `${JSON.stringify(credentials, null, 2)}\n`);
 }
 
 // ── Configuration ────────────────────────────────────────────────────
@@ -192,113 +155,15 @@ function describeFailure(error: unknown, endpoint: string): string {
   return `Could not talk to Squid at ${endpoint}: ${cause}`;
 }
 
-// ── Streamable HTTP replies ──────────────────────────────────────────
-
-function sseData(line: string): string | undefined {
-  if (!line.startsWith("data:")) return undefined;
-  return line.slice(5).replace(/^ /, "");
-}
-
-// Each SSE event's data lines join into one JSON-RPC message; event, id and retry fields carry nothing the client needs.
-async function readEvents(body: ReadableStream<Uint8Array>, emit: (reply: Reply) => void): Promise<void> {
-  let buffer = "";
-  let data: string[] = [];
-
-  const dispatch = () => {
-    if (data.length > 0) emit(JSON.parse(data.join("\n")) as Reply);
-    data = [];
-  };
-
-  for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
-    const lines = (buffer + chunk).split("\n");
-    buffer = lines.pop() ?? "";
-
-    for (const line of lines.map((l) => l.replace(/\r$/, ""))) {
-      const value = sseData(line);
-
-      if (line === "") dispatch();
-      else if (value !== undefined) data.push(value);
-    }
-  }
-
-  dispatch();
-}
-
-async function relay(response: Response, emit: (reply: Reply) => void): Promise<void> {
-  const type = response.headers.get("content-type") ?? "";
-
-  if (response.status === 202 || !response.body) return void (await response.body?.cancel());
-  if (type.includes("text/event-stream")) return readEvents(response.body, emit);
-
-  const text = await response.text();
-  if (text.trim()) emit(JSON.parse(text) as Reply);
-}
-
 // ── Bridge ───────────────────────────────────────────────────────────
 
-function messagesOf(reply: Reply): Message[] {
-  return Array.isArray(reply) ? reply : [reply];
+function hooksFor(connection: Connection): Hooks {
+  return { post: (message) => post(connection, message), describeFailure: (error) => describeFailure(error, connection.endpoint), redact, diagnostic: logDiagnostic };
 }
 
-// Requests (a method and an id) need an answer; notifications and responses do not.
-function requestIds(message: Reply): JsonRpcId[] {
-  return messagesOf(message).filter((m) => m.method !== undefined && m.id !== undefined).map((m) => m.id as JsonRpcId);
-}
-
-function rememberProtocolVersion(sent: Reply, reply: Reply): void {
-  const initialize = messagesOf(sent).find((m) => m.method === "initialize");
-  const result = messagesOf(reply).find((m) => initialize && m.id === initialize.id)?.result;
-
-  if (result?.protocolVersion) session.protocolVersion = result.protocolVersion;
-}
-
-// Every request gets exactly one answer: Squid's, or an error saying why there is none.
-async function forward(connection: Connection, message: Reply): Promise<void> {
-  const pending = new Set(requestIds(message));
-  let failure = "Squid ended the response without answering";
-
-  const emit = (reply: Reply) => {
-    rememberProtocolVersion(message, reply);
-    messagesOf(reply).forEach((m) => pending.delete(m.id as JsonRpcId));
-    writeMessage(reply);
-  };
-
-  try {
-    await session.initializing;
-    await relay(await post(connection, message), emit);
-  } catch (error) {
-    failure = describeFailure(error, connection.endpoint);
-    logDiagnostic(`${failure} (${(error as Error).message})`);
-  }
-
-  for (const id of pending) writeMessage(errorReply(id, serverError, failure));
-}
-
-function isInitialize(message: Reply): boolean {
-  return messagesOf(message).some((m) => m.method === "initialize");
-}
-
-function parseLine(line: string): Reply | undefined {
-  try {
-    return JSON.parse(line) as Reply;
-  } catch {
-    writeMessage(errorReply(null, parseError, "The bridge received a line that is not JSON"));
-    return undefined;
-  }
-}
-
-// Messages are forwarded as they arrive, so a slow call (squid_wait_task waits up to 25 s) never holds up the others.
-// Node stays alive until every forward settles, so closing stdin still delivers the answers in flight.
 async function runBridge(connection: Connection): Promise<void> {
   logDiagnostic(`forwarding to ${connection.endpoint}`);
-
-  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
-    const message = line.trim() ? parseLine(line) : undefined;
-    if (!message) continue;
-
-    const task = forward(connection, message);
-    if (isInitialize(message)) session.initializing = task;
-  }
+  await runLines(hooksFor(connection), session);
 }
 
 // ── Login ────────────────────────────────────────────────────────────

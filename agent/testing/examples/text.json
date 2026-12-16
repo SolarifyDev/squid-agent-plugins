@@ -1,0 +1,25 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v2/assistant-runners/me/runs/01e6757f-2897-4ab9-8d9a-dab2cbeb389c/text",
+    "headers": {
+      "X-Squid-Runner-Token": "\u003Crunner-token\u003E"
+    },
+    "body": {
+      "attempt": 1,
+      "seq": 1,
+      "text": "x"
+    }
+  },
+  "response": {
+    "status": 401,
+    "body": {
+      "msg": "This computer was removed in Squid. It can no longer work; pair it again to use it.",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": "RunnerRevoked",
+      "fieldErrors": null
+    }
+  }
+}

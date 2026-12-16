@@ -1,0 +1,41 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v2/assistant-conversations",
+    "headers": {},
+    "body": {
+      "spaceId": 1,
+      "engine": {
+        "kind": "local",
+        "runnerId": "8b1fc324-6577-4f1e-9a14-c3ec115baa43",
+        "harness": "antigravity"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "2ae3bb7f-3b4f-4057-a317-0c54c1cb46a2",
+        "spaceId": 1,
+        "title": "",
+        "createdDate": "2026-12-16T08:11:28.925783\u002B00:00",
+        "updatedDate": "2026-12-16T08:11:28.925783\u002B00:00",
+        "engine": {
+          "kind": "local",
+          "runnerId": "8b1fc324-6577-4f1e-9a14-c3ec115baa43",
+          "runnerName": "Mars\u0027s MacBook",
+          "harness": "antigravity",
+          "harnessName": "Antigravity",
+          "online": true
+        }
+      },
+      "msg": "Success",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": null,
+      "fieldErrors": null
+    }
+  }
+}

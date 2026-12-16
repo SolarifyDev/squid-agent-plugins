@@ -19,6 +19,9 @@
     "generate": "node scripts/generate.ts",
     "check": "node scripts/generate.ts --check",
     "lint:skills": "node scripts/lint-skills.ts",
-    "test": "node --test --test-timeout=30000 \"bridge/*.test.ts\""
+    "test": "node --test --test-timeout=120000 \"bridge/*.test.ts\" \"agent/*.test.ts\""
+  },
+  "bin": {
+    "squid-agent": "dist/squid-agent.js"
   }
 }

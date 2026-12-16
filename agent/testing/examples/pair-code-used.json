@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v2/assistant-runners",
+    "headers": {},
+    "body": {
+      "code": "\u003Cpairing-code\u003E",
+      "name": "Mars\u0027s MacBook",
+      "platform": "darwin-arm64",
+      "version": "0.1.0"
+    }
+  },
+  "response": {
+    "status": 401,
+    "body": {
+      "msg": "The pairing code is wrong, was already used, or has expired. Make a new one in Squid.",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": "RunnerPairingInvalid",
+      "fieldErrors": null
+    }
+  }
+}

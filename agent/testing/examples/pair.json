@@ -1,0 +1,28 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v2/assistant-runners",
+    "headers": {},
+    "body": {
+      "code": "\u003Cpairing-code\u003E",
+      "name": "Mars\u0027s MacBook",
+      "platform": "darwin-arm64",
+      "version": "0.1.0"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "3305f879-95ef-43f6-b1b1-e52988f3f665",
+        "token": "\u003Crunner-token\u003E"
+      },
+      "msg": "Success",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": null,
+      "fieldErrors": null
+    }
+  }
+}

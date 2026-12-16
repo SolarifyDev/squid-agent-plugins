@@ -1,0 +1,42 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v2/assistant-runners",
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "data": {
+        "items": [
+          {
+            "id": "3305f879-95ef-43f6-b1b1-e52988f3f665",
+            "name": "Mars\u0027s MacBook",
+            "platform": "darwin-arm64",
+            "version": "0.1.0",
+            "online": true,
+            "lastSeenDate": "2026-12-16T08:11:35.389554\u002B00:00",
+            "createdDate": "2026-12-16T08:11:35.383368\u002B00:00",
+            "harnesses": [
+              {
+                "id": "antigravity",
+                "displayName": "Antigravity",
+                "version": "1.5.31",
+                "ready": true,
+                "problem": null
+              }
+            ]
+          }
+        ],
+        "totalCount": 1
+      },
+      "msg": "Success",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": null,
+      "fieldErrors": null
+    }
+  }
+}
