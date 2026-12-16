@@ -48,6 +48,17 @@ export class TextBatcher {
     if (this.failure) throw this.failure;
   }
 
+  // Sends what is buffered and waits until the server has taken it, but never longer than `ms` and never failing:
+  // used before a tool call is allowed, so the words announcing the tool reach Squid before the tool's own events.
+  async settle(ms: number): Promise<void> {
+    if (this.stopped || this.failure) return;
+
+    this.flush();
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.chain, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+    clearTimeout(timer);
+  }
+
   // Drops what is not sent yet and sends nothing more.
   stop(): void {
     this.stopped = true;

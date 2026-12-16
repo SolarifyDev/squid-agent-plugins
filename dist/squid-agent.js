@@ -285,6 +285,12 @@ function parseServer(text        )         {
   return { origin: url.origin, base: `${url.origin}${url.pathname.replace(/\/+$/, "")}`, secure: url.protocol === "https:", host: url.hostname };
 }
 
+// Where the run's tool calls go: always the paired server's own /mcp, whatever address the server put in the run
+// (behind an HTTPS ingress it says http, and nothing the server sends may choose where the run token is sent).
+function mcpUrlFor(server        )         {
+  return `${server.base}/mcp`;
+}
+
 function isLocalHost(host        )          {
   const name = host.toLowerCase().replace(/^\[|\]$/g, "");
   return name === "localhost" || name === "::1" || /^127(\.\d{1,3}){3}$/.test(name) || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.localhost$/.test(name);
@@ -439,7 +445,7 @@ class SquidApi {
   }
 }
 
-return { ApiError, RunnerRevokedError, CertificateError, AbortedError, parseServer, isLocalHost, assertSafeTls, backoffDelay, sleepFor, retrying, SquidApi };
+return { ApiError, RunnerRevokedError, CertificateError, AbortedError, parseServer, mcpUrlFor, isLocalHost, assertSafeTls, backoffDelay, sleepFor, retrying, SquidApi };
 })();
 
 const m_agent_env_ts = (() => {
@@ -1010,6 +1016,11 @@ function foreignReason(toolCall         , ctx                   )               
   return undefined;
 }
 
+// Whether a tool call (a permission request's or a tool_call update's) is one of this session's own Squid tools; records nothing.
+function isSquidTool(toolCall         , ctx                   )          {
+  return foreignReason(toolCall, ctx) === undefined;
+}
+
 function repeatReason(toolCall         , ctx                   )                     {
   const id = field(toolCall, "toolCallId");
   if (typeof id !== "string" || id === "") return "the tool call has no id";
@@ -1048,7 +1059,7 @@ function decidePermission(params         , ctx                   )           {
   return { allow: true, optionId: allowOnce, reason: "a tool of the run's own Squid server" };
 }
 
-return { newServerName, decidePermission };
+return { newServerName, isSquidTool, decidePermission };
 })();
 
 const m_agent_workdir_ts = (() => {
@@ -1111,7 +1122,7 @@ const m_agent_session_ts = (() => {
 const { AcpClient, AcpError, AcpExitError } = m_agent_acp_ts;
 const { launchSpec, systemPromptParams,                                 } = m_agent_catalogue_ts;
 const { harnessEnvironment } = m_agent_env_ts;
-const { decidePermission, newServerName,                        } = m_agent_permissions_ts;
+const { decidePermission, isSquidTool, newServerName,                        } = m_agent_permissions_ts;
 const { assertGuid, createWorkdir, removeWorkdir } = m_agent_workdir_ts;
 const { AbortedError } = m_agent_api_ts;
 const { mkdirSync } = n_node_fs;
@@ -1124,7 +1135,7 @@ const { join } = n_node_path;
                                                              
                                                                                                  
                                               
-                                                                                           
+                                                                                                        
                                                                         
                                         
                                     
@@ -1164,7 +1175,7 @@ const nudgeText = "Only Squid's tools exist here: there are no files, shell, bro
 
 // ── A live session ───────────────────────────────────────────────────
 
-                                                                                                                        
+                                                                                                                                                         
 
 class LiveSession {
            conversationId        ;
@@ -1236,6 +1247,8 @@ class LiveSession {
     if (method !== "session/update" || this.loading || params?.sessionId !== this.sessionId) return;
 
     const update = params.update;
+    // A harness that calls a Squid tool without asking: the text before it goes out now, though the call itself cannot be held back.
+    if (update?.sessionUpdate === "tool_call" && this.turn && isSquidTool(update, this.turn.permissions)) void this.turn.beforeTool().catch(() => {});
     if (update?.sessionUpdate !== "agent_message_chunk" || update.content?.type !== "text" || typeof update.content.text !== "string") return;
 
     this.turn?.onText(update.content.text);
@@ -1252,6 +1265,9 @@ class LiveSession {
       if (turn) turn.refused++;
       this.onRefused(this.conversationId, String(params?.toolCall?.name ?? "a tool").slice(0, 60));
     }
+
+    // Squid writes a tool's events the moment the call arrives, so the text said before it must already be there.
+    if (decision.allow && turn) await turn.beforeTool().catch(() => {});
 
     return { outcome: decision.optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId: decision.optionId } };
   }
@@ -1300,8 +1316,8 @@ class LiveSession {
 
   // ── A turn ─────────────────────────────────────────────────────────
 
-  async runTurn(text        , onText                        )                      {
-    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set() }, refused: 0, textChars: 0, onText };
+  async runTurn(text        , onText                        , beforeTool                      = async () => {})                      {
+    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set() }, refused: 0, textChars: 0, onText, beforeTool };
     this.turnMark = this.acp.stderrMark;
 
     try {
@@ -1599,6 +1615,17 @@ class TextBatcher {
     if (this.failure) throw this.failure;
   }
 
+  // Sends what is buffered and waits until the server has taken it, but never longer than `ms` and never failing:
+  // used before a tool call is allowed, so the words announcing the tool reach Squid before the tool's own events.
+  async settle(ms        )                {
+    if (this.stopped || this.failure) return;
+
+    this.flush();
+    let timer                            ;
+    await Promise.race([this.chain, new Promise      ((resolve) => (timer = setTimeout(resolve, ms)))]);
+    clearTimeout(timer);
+  }
+
   // Drops what is not sent yet and sends nothing more.
   stop()       {
     this.stopped = true;
@@ -1700,7 +1727,7 @@ return { createOut, silentOut, recordingOut, shortId };
 })();
 
 const m_agent_worker_ts = (() => {
-const { SquidApi, ApiError, RunnerRevokedError, AbortedError, retrying,                                              } = m_agent_api_ts;
+const { SquidApi, ApiError, mcpUrlFor, RunnerRevokedError, AbortedError, retrying,                                              } = m_agent_api_ts;
 const { classifyFailure, stopReasonOutcome,                                            } = m_agent_failures_ts;
 const { TextBatcher } = m_agent_batcher_ts;
 const { assertGuid } = m_agent_workdir_ts;
@@ -1710,7 +1737,7 @@ const { signInHint,                                                } = m_agent_c
 // send its text back in small batches, answer Cancelling and Lost, report how it ended. Squid learns of tool calls and approvals from its own /mcp,
 // so the runner reports text and the way the turn ended, and nothing else of substance.
 
-                                                                                                                                        
+                                                                                                                                                   
                                                                                                                
                                            
                                           
@@ -1718,9 +1745,9 @@ const { signInHint,                                                } = m_agent_c
                                                                                             
                                                                              
 
-                                                                                                                                                                                                                                   
+                                                                                                                                                                                                                                                        
 
-const defaultSettings           = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1 };
+const defaultSettings           = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000 };
 
 class RunRejected extends Error {
            kind           ;
@@ -1858,14 +1885,12 @@ class RunWorker {
   // ── Checking the run ───────────────────────────────────────────────
 
   // Nothing the server sends can choose a command, argument, path, environment variable or URL: the harness is looked up in the local catalogue,
-  // ids must be GUIDs, and the MCP address must have the origin of the server this runner is paired with.
+  // ids must be GUIDs, and the MCP address is never read from the run (it is the paired server's own /mcp).
           async validate()                {
     const run = this.run;
     assertGuid("conversationId", run.conversationId);
     if (!Number.isInteger(run.attempt) || run.attempt < 1) throw new RunRejected("HarnessFailed", "Squid sent a run without a valid attempt number");
     if (typeof run.runToken !== "string" || run.runToken === "" || typeof run.input?.text !== "string") throw new RunRejected("HarnessFailed", "Squid sent a run that is missing its token or its message");
-
-    this.assertMcpUrl();
 
     const descriptor = typeof run.harness === "string" ? this.deps.catalogue.get(run.harness) : undefined;
     if (!descriptor) throw new RunRejected("HarnessUnavailable", `This computer has no "${String(run.harness).slice(0, 40)}" harness set up`);
@@ -1876,27 +1901,16 @@ class RunWorker {
     return { descriptor, detected, executable: detected.executable };
   }
 
-          assertMcpUrl()       {
-    let origin                    ;
-    try {
-      origin = new URL(this.run.mcpUrl).origin;
-    } catch {
-      origin = undefined;
-    }
-
-    if (origin !== this.deps.api.server.origin) throw new RunRejected("HarnessFailed", "Squid sent an MCP address that is not the server this computer is paired with; refusing to send the run's token there");
-  }
-
   // ── Answering ──────────────────────────────────────────────────────
 
           async answer(plan      )                               {
     const { run, deps } = this;
-    const opened = await deps.sessions.open({ conversationId: run.conversationId, descriptor: plan.descriptor, executable: plan.executable, systemPrompt: run.systemPrompt, credentials: { runToken: run.runToken, mcpUrl: run.mcpUrl, spaceId: run.space?.id ?? 0 } }, this.opening.signal);
+    const opened = await deps.sessions.open({ conversationId: run.conversationId, descriptor: plan.descriptor, executable: plan.executable, systemPrompt: run.systemPrompt, credentials: { runToken: run.runToken, mcpUrl: mcpUrlFor(deps.api.server), spaceId: run.space?.id ?? 0 } }, this.opening.signal);
     this.live = opened.live;
 
     if (this.status !== "Running") return { outcome: "cancelled", error: null, usage: null };
 
-    const result = await opened.live.runTurn(buildPrompt(run, plan.descriptor, opened.how), (text) => this.batcher.push(text)).then((turn) => ({ turn }), (error) => ({ error }));
+    const result = await opened.live.runTurn(buildPrompt(run, plan.descriptor, opened.how), (text) => this.batcher.push(text), () => this.batcher.settle(deps.settings.toolFlushMs)).then((turn) => ({ turn }), (error) => ({ error }));
     await this.drain();
 
     if (this.status === "Lost") return undefined;

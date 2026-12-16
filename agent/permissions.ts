@@ -35,6 +35,11 @@ function foreignReason(toolCall: unknown, ctx: PermissionContext): string | unde
   return undefined;
 }
 
+// Whether a tool call (a permission request's or a tool_call update's) is one of this session's own Squid tools; records nothing.
+export function isSquidTool(toolCall: unknown, ctx: PermissionContext): boolean {
+  return foreignReason(toolCall, ctx) === undefined;
+}
+
 function repeatReason(toolCall: unknown, ctx: PermissionContext): string | undefined {
   const id = field(toolCall, "toolCallId");
   if (typeof id !== "string" || id === "") return "the tool call has no id";

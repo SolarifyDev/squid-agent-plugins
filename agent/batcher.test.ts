@@ -135,3 +135,30 @@ test("after stop, pushes are dropped and drain returns without sending", async (
 
   assert.deepEqual(sent, []);
 });
+
+test("settle sends what is buffered and waits for the server to take it", async () => {
+  const { b, sent } = batcher({ flushMs: 10_000 });
+
+  b.push("announce");
+  await b.settle(1000);
+
+  assert.deepEqual(sent, [{ seq: 1, text: "announce" }]);
+});
+
+test("settle gives up waiting after its limit, without failing, while the batch is still being retried", async () => {
+  const gate = new Promise<void>(() => {});
+  const b = new TextBatcher({ flushMs: 10_000, send: () => gate });
+
+  b.push("stuck");
+  const started = Date.now();
+  await b.settle(150);
+
+  assert.ok(Date.now() - started < 1000);
+});
+
+test("settle after a failure or a stop does nothing", async () => {
+  const { b } = batcher();
+  b.stop();
+
+  await b.settle(100);
+});

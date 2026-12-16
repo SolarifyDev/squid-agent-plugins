@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:https";
-import { SquidApi, ApiError, RunnerRevokedError, CertificateError, retrying, backoffDelay, parseServer, isLocalHost, assertSafeTls } from "./api.ts";
+import { SquidApi, ApiError, RunnerRevokedError, CertificateError, retrying, backoffDelay, parseServer, mcpUrlFor, isLocalHost, assertSafeTls } from "./api.ts";
 import { FakeSquid, pairingCode } from "./testing/fake-squid.ts";
 import { selfSigned } from "./testing/self-signed.ts";
 
@@ -188,4 +188,10 @@ test("a certificate that cannot be verified is a CertificateError, never retried
   const api = new SquidApi({ server: `https://127.0.0.1:${(server.address() as any).port}`, token: "sqr_x", version: "0.1.0" });
 
   await assert.rejects(api.announce({ name: "n", platform: "p", version: "v", harnesses: [] }), (error: CertificateError) => error instanceof CertificateError && !error.retryable && /certificate/i.test(error.message));
+});
+
+test("the MCP address is always the paired server's own, base path included", () => {
+  assert.equal(mcpUrlFor(parseServer("https://squid.example.com")), "https://squid.example.com/mcp");
+  assert.equal(mcpUrlFor(parseServer("https://squid.example.com/squid/")), "https://squid.example.com/squid/mcp");
+  assert.equal(mcpUrlFor(parseServer("http://127.0.0.1:5098")), "http://127.0.0.1:5098/mcp");
 });

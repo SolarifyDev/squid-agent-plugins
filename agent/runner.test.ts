@@ -555,31 +555,21 @@ for (const harness of ["bash", "sh", "/bin/sh", "../../bin/sh", "claude-code", "
   });
 }
 
-test("an MCP address on another origin is refused and the run token is never sent there", async (t) => {
-  const { squid, launch, finished, harness } = await makeRig(t, { turns: [{ steps: [{ mcp: { tool: "squid_get_context", id: "c1" } }] }] });
-  const elsewhere = await FakeSquid.start();
-  t.after(() => elsewhere.stop());
-  await launch();
-  const run = squid.enqueue({ mcpUrl: `${elsewhere.url}/mcp` });
-
-  await finished(run);
-
-  assert.equal(squid.record(run.id).finishes[0].outcome, "failed");
-  assert.match(squid.record(run.id).finishes[0].error.message, /not the server this computer is paired with/);
-  assert.equal(elsewhere.mcp.length, 0);
-  assert.equal(harness.of("start").length, 0);
-});
-
-for (const mcpUrl of ["not a url", "http://localhost.evil.example/mcp", "javascript:alert(1)", "file:///etc/passwd", ""]) {
-  test(`an MCP address like ${JSON.stringify(mcpUrl)} is refused`, async (t) => {
-    const { squid, launch, finished, harness } = await makeRig(t, say("x"));
+// Behind an HTTPS ingress the server says http, and nothing the server sends may choose where the run token goes.
+for (const mcpUrl of ["http://127.0.0.1:1/mcp", "https://evil.example.com/mcp", "not a url", "javascript:alert(1)", "file:///etc/passwd", ""]) {
+  test(`the MCP address the server puts in the run (${JSON.stringify(mcpUrl)}) changes nothing: tools go to the paired server's /mcp`, async (t) => {
+    const { squid, launch, finished, harness } = await makeRig(t, { turns: [{ steps: [{ mcp: { tool: "squid_get_context", id: "c1" } }, { text: "ok" }] }] });
+    const elsewhere = await FakeSquid.start();
+    t.after(() => elsewhere.stop());
     await launch();
-    const run = squid.enqueue({ mcpUrl });
+    const run = squid.enqueue({ mcpUrl: mcpUrl === "http://127.0.0.1:1/mcp" ? `${elsewhere.url}/mcp` : mcpUrl });
 
     await finished(run);
 
-    assert.equal(squid.record(run.id).finishes[0].outcome, "failed");
-    assert.equal(harness.of("start").length, 0);
+    assert.equal(squid.record(run.id).finishes[0].outcome, "completed");
+    assert.equal(squid.mcp.at(-1)?.headers["x-squid-run-token"], run.runToken);
+    assert.equal(elsewhere.mcp.length, 0, "the run token was sent where the server pointed");
+    assert.equal(harness.of("mcp-result").length, 1);
   });
 }
 
@@ -843,4 +833,32 @@ test("what the harness says on stderr during the turn still helps name a crash",
   await finished(run);
 
   assert.equal(squid.record(run.id).finishes[0].error.kind, "HarnessNotSignedIn");
+});
+
+// ── Text before tools (item 11) ──────────────────────────────────────
+
+test("the words that announce a tool reach Squid before the tool's own call does", async (t) => {
+  const { squid, launch, finished } = await makeRig(t, { turns: [{ steps: [{ text: "Let me look that up. " }, { mcp: { tool: "squid_get_context", id: "c1" } }, { text: "Done." }] }] }, { settings: { batchMs: 300, batchChars: 10_000 } });
+  await launch();
+  const run = squid.enqueue();
+
+  await finished(run);
+  const announce = squid.record(run.id).chunks.find((c) => c.text.includes("Let me look that up"));
+  const call = squid.mcp.find((c) => c.body.method === "tools/call");
+
+  assert.ok(announce && call);
+  assert.ok(announce.at <= call.at, `the text arrived ${announce.at - call.at} ms after the tool call`);
+  assert.equal(squid.text(run.id), "Let me look that up. Done.");
+});
+
+test("when Squid cannot take the text, the tool is not held back for more than the short limit", async (t) => {
+  const { squid, launch, finished, harness } = await makeRig(t, { turns: [{ steps: [{ text: "Looking. " }, { mcp: { tool: "squid_get_context", id: "c1" } }, { text: "Done." }] }] }, { settings: { batchMs: 300, toolFlushMs: 300, backoffScale: 0.5 } });
+  squid.fail(/\/text$/, 503, 4);
+  await launch();
+  const run = squid.enqueue();
+
+  await finished(run);
+
+  assert.equal(harness.of("mcp-result").length, 1, "the tool ran");
+  assert.equal(squid.text(run.id), "Looking. Done.", "the text still arrived, in order, once Squid took it");
 });

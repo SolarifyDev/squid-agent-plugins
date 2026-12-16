@@ -9,9 +9,9 @@ export type Run = {
   id: string; attempt: number; conversationId: string; harness: string; space: { id: number; name: string }; runToken: string; mcpUrl: string; leaseSeconds: number;
   systemPrompt: string; input: { kind: "message" | "approval"; text: string }; history: { role: string; text: string }[];
 };
-export type RunRecord = { run: Run; status: "Running" | "Cancelling" | "Lost"; heartbeatTimes: number[]; lastSeq: number; chunks: { seq: number; text: string }[]; textCalls: { seq: number; text: string }[]; heartbeats: number; finishes: any[]; finishStatus: string; claimed: boolean };
+export type RunRecord = { run: Run; status: "Running" | "Cancelling" | "Lost"; heartbeatTimes: number[]; lastSeq: number; chunks: { seq: number; text: string; at: number }[]; textCalls: { seq: number; text: string }[]; heartbeats: number; finishes: any[]; finishStatus: string; claimed: boolean };
 export type Failure = { match: RegExp; status: number; times: number; headers?: Record<string, string>; kind?: string };
-export type McpCall = { headers: IncomingMessage["headers"]; body: any };
+export type McpCall = { headers: IncomingMessage["headers"]; body: any; at: number };
 
 export const pairingCode = "ABCD-1234";
 
@@ -203,7 +203,7 @@ export class FakeSquid {
 
     if (body.seq === record.lastSeq + 1) {
       record.lastSeq = body.seq;
-      record.chunks.push({ seq: body.seq, text: body.text });
+      record.chunks.push({ seq: body.seq, text: body.text, at: Date.now() });
     }
 
     this.send(res, 200, { status: record.status });
@@ -217,12 +217,12 @@ export class FakeSquid {
   private handleMcp(req: IncomingMessage, res: ServerResponse, body: any): void {
     const token = req.headers["x-squid-run-token"];
     const record = [...this.runs.values()].find((r) => r.run.runToken === token);
-    this.mcp.push({ headers: req.headers, body });
+    this.mcp.push({ headers: req.headers, body, at: Date.now() });
 
     if (!record || record.status === "Lost") return this.error(res, 401, "Unauthorized");
     if (body.id === undefined || body.method === undefined) return void res.writeHead(202).end();
 
-    const custom = this.mcpHandler({ headers: req.headers, body }, record);
+    const custom = this.mcpHandler({ headers: req.headers, body, at: Date.now() }, record);
     const answer = { jsonrpc: "2.0", id: body.id, result: custom ?? this.defaultMcp(body) };
     const before = this.mcpBefore(body);
     if (before.length === 0) return void res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(answer));

@@ -78,6 +78,12 @@ export function parseServer(text: string): Server {
   return { origin: url.origin, base: `${url.origin}${url.pathname.replace(/\/+$/, "")}`, secure: url.protocol === "https:", host: url.hostname };
 }
 
+// Where the run's tool calls go: always the paired server's own /mcp, whatever address the server put in the run
+// (behind an HTTPS ingress it says http, and nothing the server sends may choose where the run token is sent).
+export function mcpUrlFor(server: Server): string {
+  return `${server.base}/mcp`;
+}
+
 export function isLocalHost(host: string): boolean {
   const name = host.toLowerCase().replace(/^\[|\]$/g, "");
   return name === "localhost" || name === "::1" || /^127(\.\d{1,3}){3}$/.test(name) || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.localhost$/.test(name);

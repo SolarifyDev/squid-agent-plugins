@@ -2,7 +2,7 @@
 // send its text back in small batches, answer Cancelling and Lost, report how it ended. Squid learns of tool calls and approvals from its own /mcp,
 // so the runner reports text and the way the turn ended, and nothing else of substance.
 
-import { SquidApi, ApiError, RunnerRevokedError, AbortedError, retrying, type WorkRun, type FinishBody, type RunState } from "./api.ts";
+import { SquidApi, ApiError, mcpUrlFor, RunnerRevokedError, AbortedError, retrying, type WorkRun, type FinishBody, type RunState } from "./api.ts";
 import { classifyFailure, stopReasonOutcome, type ErrorKind, type Failure, type Outcome } from "./failures.ts";
 import { TextBatcher } from "./batcher.ts";
 import { assertGuid } from "./workdir.ts";
@@ -10,9 +10,9 @@ import { shortId, type Out } from "./ui.ts";
 import { signInHint, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
 import type { HarnessSessions, LiveSession, TurnResult } from "./session.ts";
 
-export type Settings = { pollSeconds: number; heartbeatMs: number; maxRuns: number; presenceMs: number; batchMs: number; batchChars: number; cancelGraceMs: number; wakeCheckMs: number; wakeGapMs: number; backoffScale: number };
+export type Settings = { pollSeconds: number; heartbeatMs: number; maxRuns: number; presenceMs: number; batchMs: number; batchChars: number; cancelGraceMs: number; wakeCheckMs: number; wakeGapMs: number; backoffScale: number; toolFlushMs: number };
 
-export const defaultSettings: Settings = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1 };
+export const defaultSettings: Settings = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000 };
 
 export class RunRejected extends Error {
   readonly kind: ErrorKind;
@@ -150,14 +150,12 @@ export class RunWorker {
   // ── Checking the run ───────────────────────────────────────────────
 
   // Nothing the server sends can choose a command, argument, path, environment variable or URL: the harness is looked up in the local catalogue,
-  // ids must be GUIDs, and the MCP address must have the origin of the server this runner is paired with.
+  // ids must be GUIDs, and the MCP address is never read from the run (it is the paired server's own /mcp).
   private async validate(): Promise<Plan> {
     const run = this.run;
     assertGuid("conversationId", run.conversationId);
     if (!Number.isInteger(run.attempt) || run.attempt < 1) throw new RunRejected("HarnessFailed", "Squid sent a run without a valid attempt number");
     if (typeof run.runToken !== "string" || run.runToken === "" || typeof run.input?.text !== "string") throw new RunRejected("HarnessFailed", "Squid sent a run that is missing its token or its message");
-
-    this.assertMcpUrl();
 
     const descriptor = typeof run.harness === "string" ? this.deps.catalogue.get(run.harness) : undefined;
     if (!descriptor) throw new RunRejected("HarnessUnavailable", `This computer has no "${String(run.harness).slice(0, 40)}" harness set up`);
@@ -168,27 +166,16 @@ export class RunWorker {
     return { descriptor, detected, executable: detected.executable };
   }
 
-  private assertMcpUrl(): void {
-    let origin: string | undefined;
-    try {
-      origin = new URL(this.run.mcpUrl).origin;
-    } catch {
-      origin = undefined;
-    }
-
-    if (origin !== this.deps.api.server.origin) throw new RunRejected("HarnessFailed", "Squid sent an MCP address that is not the server this computer is paired with; refusing to send the run's token there");
-  }
-
   // ── Answering ──────────────────────────────────────────────────────
 
   private async answer(plan: Plan): Promise<Verdict | undefined> {
     const { run, deps } = this;
-    const opened = await deps.sessions.open({ conversationId: run.conversationId, descriptor: plan.descriptor, executable: plan.executable, systemPrompt: run.systemPrompt, credentials: { runToken: run.runToken, mcpUrl: run.mcpUrl, spaceId: run.space?.id ?? 0 } }, this.opening.signal);
+    const opened = await deps.sessions.open({ conversationId: run.conversationId, descriptor: plan.descriptor, executable: plan.executable, systemPrompt: run.systemPrompt, credentials: { runToken: run.runToken, mcpUrl: mcpUrlFor(deps.api.server), spaceId: run.space?.id ?? 0 } }, this.opening.signal);
     this.live = opened.live;
 
     if (this.status !== "Running") return { outcome: "cancelled", error: null, usage: null };
 
-    const result = await opened.live.runTurn(buildPrompt(run, plan.descriptor, opened.how), (text) => this.batcher.push(text)).then((turn) => ({ turn }), (error) => ({ error }));
+    const result = await opened.live.runTurn(buildPrompt(run, plan.descriptor, opened.how), (text) => this.batcher.push(text), () => this.batcher.settle(deps.settings.toolFlushMs)).then((turn) => ({ turn }), (error) => ({ error }));
     await this.drain();
 
     if (this.status === "Lost") return undefined;

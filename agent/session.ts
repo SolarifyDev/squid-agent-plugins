@@ -6,7 +6,7 @@
 import { AcpClient, AcpError, AcpExitError } from "./acp.ts";
 import { launchSpec, systemPromptParams, type Catalogue, type Descriptor } from "./catalogue.ts";
 import { harnessEnvironment } from "./env.ts";
-import { decidePermission, newServerName, type PermissionContext } from "./permissions.ts";
+import { decidePermission, isSquidTool, newServerName, type PermissionContext } from "./permissions.ts";
 import { assertGuid, createWorkdir, removeWorkdir } from "./workdir.ts";
 import { AbortedError } from "./api.ts";
 import { mkdirSync } from "node:fs";
@@ -46,7 +46,7 @@ export const nudgeText = "Only Squid's tools exist here: there are no files, she
 
 // ── A live session ───────────────────────────────────────────────────
 
-type TurnState = { permissions: PermissionContext; refused: number; textChars: number; onText: (text: string) => void };
+type TurnState = { permissions: PermissionContext; refused: number; textChars: number; onText: (text: string) => void; beforeTool: () => Promise<void> };
 
 export class LiveSession {
   readonly conversationId: string;
@@ -118,6 +118,8 @@ export class LiveSession {
     if (method !== "session/update" || this.loading || params?.sessionId !== this.sessionId) return;
 
     const update = params.update;
+    // A harness that calls a Squid tool without asking: the text before it goes out now, though the call itself cannot be held back.
+    if (update?.sessionUpdate === "tool_call" && this.turn && isSquidTool(update, this.turn.permissions)) void this.turn.beforeTool().catch(() => {});
     if (update?.sessionUpdate !== "agent_message_chunk" || update.content?.type !== "text" || typeof update.content.text !== "string") return;
 
     this.turn?.onText(update.content.text);
@@ -134,6 +136,9 @@ export class LiveSession {
       if (turn) turn.refused++;
       this.onRefused(this.conversationId, String(params?.toolCall?.name ?? "a tool").slice(0, 60));
     }
+
+    // Squid writes a tool's events the moment the call arrives, so the text said before it must already be there.
+    if (decision.allow && turn) await turn.beforeTool().catch(() => {});
 
     return { outcome: decision.optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId: decision.optionId } };
   }
@@ -182,8 +187,8 @@ export class LiveSession {
 
   // ── A turn ─────────────────────────────────────────────────────────
 
-  async runTurn(text: string, onText: (text: string) => void): Promise<TurnResult> {
-    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set() }, refused: 0, textChars: 0, onText };
+  async runTurn(text: string, onText: (text: string) => void, beforeTool: () => Promise<void> = async () => {}): Promise<TurnResult> {
+    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set() }, refused: 0, textChars: 0, onText, beforeTool };
     this.turnMark = this.acp.stderrMark;
 
     try {
