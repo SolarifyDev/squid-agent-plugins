@@ -35,6 +35,11 @@ export class SessionStore {
     return entry ? { harness: entry.harness, sessionId: entry.sessionId } : undefined;
   }
 
+  // Whether any remembered conversation belongs to this harness: it was answering in Squid on this computer.
+  usedBy(harness: string): boolean {
+    return Object.values(this.entries).some((entry) => entry.harness === harness);
+  }
+
   set(conversationId: string, session: StoredSession): void {
     this.entries[conversationId.toLowerCase()] = { ...session, at: Date.now() };
     this.write();

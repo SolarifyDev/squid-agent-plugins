@@ -7,7 +7,7 @@ import { RunWorker, Connectivity, defaultSettings, type Settings } from "./worke
 import { runCommand } from "./command.ts";
 import { notSignedInProblem, type ProbeResult } from "./probe.ts";
 import type { HarnessSessions } from "./session.ts";
-import type { Out } from "./ui.ts";
+import { harnessLines, type Out } from "./ui.ts";
 
 export const protocolVersion = 1;
 
@@ -228,8 +228,10 @@ export class Runner {
     const found = this.reported();
 
     out.say(`Connected to ${api.server.origin} as ${me.owner}. This computer shows up in Squid as "${identity.name}".`);
-    for (const harness of found.filter((f) => f.ready)) out.say(`Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}`);
-    for (const harness of found.filter((f) => !f.ready)) out.say(`Not ready: ${harness.displayName} (${harness.problem})`);
+    const { installed, notInstalled } = harnessLines(found);
+    for (const harness of installed.filter((f) => f.ready)) out.say(`Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}`);
+    for (const harness of installed.filter((f) => !f.ready)) out.say(`Not ready: ${harness.displayName} (${harness.problem})`);
+    if (notInstalled) out.say(`Also works with, once installed: ${notInstalled}`);
     if (!found.some((f) => f.ready)) out.say("No supported AI tool is ready on this computer, so Squid cannot use it yet. Install one, then start squid-agent again.");
 
     out.say(`Waiting for questions from Squid. Press Ctrl-C to stop.`);

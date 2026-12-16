@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkCommand, connectCommand, type CliDeps } from "./cli.ts";
@@ -138,7 +139,7 @@ test("check --yes runs the two questions, stores the result with what it proved,
   assert.equal(harness.of("prompt").filter((p) => /squid_check_echo|authorised test/.test(p.text)).length, 2);
   const proof = store.get("fake");
   assert.deepEqual([proof?.tools, proof?.questions, proof?.localToolsRefused], [["squid_check_echo", "squid_check_confirm"], 2, 1]);
-  assert.ok(out.lines.some((l) => /passed the safety check and can answer in Squid/.test(l)));
+  assert.ok(out.lines.some((l) => /passed the safety check \(\d+ questions\) and can answer in Squid/.test(l)));
 });
 
 test("check says what it costs and asks first; without a terminal it needs --yes", async () => {
@@ -148,7 +149,7 @@ test("check says what it costs and asks first; without a terminal it needs --yes
 
   assert.equal(code, 1);
   assert.equal(harness.of("prompt").length, 0);
-  assert.ok(out.lines.some((l) => /own quota is used for about two short questions\. Run again with --yes/.test(l)));
+  assert.ok(out.lines.some((l) => /own quota is used for about two to six short questions\. Run again with --yes/.test(l)));
 });
 
 test("at a terminal check asks, and a no stops it", async () => {
@@ -158,7 +159,7 @@ test("at a terminal check asks, and a no stops it", async () => {
   const code = await checkCommand({ command: "check" }, deps);
 
   assert.equal(code, 1);
-  assert.match(asked[0], /about two short questions\. Go ahead\? \[Y\/n\]/);
+  assert.match(asked[0], /about two to six short questions\. Go ahead\? \[Y\/n\]/);
   assert.equal(harness.of("prompt").length, 0);
   assert.ok(out.lines.includes("Not checked."));
 });
@@ -170,7 +171,7 @@ test("an unsafe harness does not pass: nothing is stored and it says why", async
 
   assert.equal(code, 1);
   assert.equal(store.valid(descriptor, { version: "9.9.9" }), false);
-  assert.ok(out.lines.some((l) => /did NOT pass the safety check, so it will not answer in Squid on this computer/.test(l)));
+  assert.ok(out.lines.some((l) => /did NOT pass the safety check \(\d+ questions\), so it will not answer in Squid on this computer/.test(l)));
 });
 
 test("a harness that is signed out is sent to sign-in first, before any question is asked", async () => {
@@ -205,7 +206,7 @@ test("in a terminal connect offers the check, and a yes runs it and the harness 
 
   await squid.until(() => squid.announced.some((a) => a.harnesses[0].ready), "a ready announcement");
 
-  assert.match(questions[0], /needs a one-time safety check \(a few short questions of its own quota\)\. Do it now\? \[Y\/n\]/);
+  assert.match(questions[0], /needs a one-time safety check \(two to six short questions of its own quota\)\. Do it now\? \[Y\/n\]/);
   assert.equal(squid.announced[0].harnesses[0].action, "check");
   assert.equal(store.valid(descriptor, { version: "9.9.9" }), true);
 });
@@ -226,6 +227,50 @@ test("a declined offer is respected", async (t) => {
 
   assert.equal(harness.of("prompt").length, 0);
   assert.ok(out.lines.some((l) => /Skipped\. Run later: npx github:SolarifyDev\/squid-agent-plugins check fake/.test(l)));
+});
+
+test("a tool that was answering before this version is told why it stopped, and offered the check at once", async (t) => {
+  const questions: string[] = [];
+  const rig = await withServer(t, { interactive: true, ask: async (q) => (questions.push(q), "n") });
+  writeFileSync(join(rig.deps.dataDir, "sessions.json"), JSON.stringify({ [randomUUID()]: { harness: "fake", sessionId: "s1", at: Date.now() } }));
+  connectCommand({ command: "connect", server: rig.squid.url, code: pairingCode }, rig.deps, signal(t)).catch(() => {});
+
+  await rig.squid.until(() => questions.length > 0, "the offer");
+
+  assert.match(questions[0], /was answering in Squid on this computer, but this version only lets a tool answer after a one-time safety check, so it has stopped until then\. Fake Harness needs a one-time safety check/);
+});
+
+test("a tool with no earlier conversation is not told it stopped", async (t) => {
+  const questions: string[] = [];
+  const rig = await withServer(t, { interactive: true, ask: async (q) => (questions.push(q), "n") });
+  connectCommand({ command: "connect", server: rig.squid.url, code: pairingCode }, rig.deps, signal(t)).catch(() => {});
+
+  await rig.squid.until(() => questions.length > 0, "the offer");
+
+  assert.doesNotMatch(questions[0], /has stopped/);
+});
+
+test("the check prints one line per step and one short verdict, never the steps again", async () => {
+  const { deps, out } = cli();
+
+  await checkCommand({ command: "check", yes: true }, deps);
+
+  const text = out.lines.join("\n");
+  assert.equal(out.lines.filter((l) => /a Squid tool call is allowed/.test(l)).length, 1);
+  assert.doesNotMatch(text, /ok: [^\n]*; ok:/);
+  assert.equal(out.lines.filter((l) => /passed the safety check/.test(l)).length, 1);
+});
+
+test("a failed check prints the failing step once, then one verdict that says what to do", async () => {
+  const { deps, out } = cli({}, unsafe);
+
+  await checkCommand({ command: "check", yes: true }, deps);
+
+  assert.equal(out.lines.filter((l) => /FAILED: it cannot run commands/.test(l)).length, 1);
+  const verdict = out.lines.filter((l) => /did NOT pass the safety check/.test(l));
+  assert.equal(verdict.length, 1);
+  assert.match(verdict[0], /check fake` again/);
+  assert.doesNotMatch(verdict[0], /it cannot run commands/, "the verdict does not repeat the step");
 });
 
 // ── Adapters ─────────────────────────────────────────────────────────
@@ -363,6 +408,23 @@ test("status shows what each installed tool still needs, with the exact command"
   assert.ok(out.lines.some((l) => /To fix: npx github:SolarifyDev\/squid-agent-plugins check fake/.test(l)));
 });
 
+test("status lists only installed tools as ready or not, and the others in one line", async (t) => {
+  const { squid, deps, out } = await withServer(t);
+  const first = connectCommand({ command: "connect", server: squid.url, code: pairingCode }, { ...deps, interactive: false }, signal(t));
+  first.catch(() => {});
+  await squid.until(() => squid.announced.length > 0, "the announcement");
+  controllers.splice(0).forEach((c) => c.abort());
+  await first;
+  out.lines.length = 0;
+
+  const absent = fakeDescriptor("x", { id: "absent", displayName: "Absent Tool", detect: { command: "no-such-binary-xyz", versionArgs: [] } });
+  const { statusCommand } = await import("./cli.ts");
+  await statusCommand({ command: "status" }, { ...deps, catalogue: buildCatalogue([absent], "known", deps.catalogue) });
+
+  assert.ok(!out.lines.some((l) => /Not ready: Absent Tool/.test(l)));
+  assert.ok(out.lines.some((l) => /^Also works with, once installed: Absent Tool$/.test(l)));
+});
+
 // ── install, and the road from one step to the next (point 6) ────────
 
 import { installCommand } from "./cli.ts";
@@ -378,7 +440,7 @@ test("install asks, installs the adapter, then goes on to the sign-in and the ch
   assert.equal(npm.calls.length, 1);
   assert.match(asked[0], /Install it\? \[Y\/n\]/);
   assert.match(asked[1], /needs to sign in once for Squid\. Open its sign-in now\? \[Y\/n\]/);
-  assert.match(asked[2], /about two short questions\. Go ahead\? \[Y\/n\]/);
+  assert.match(asked[2], /about two to six short questions\. Go ahead\? \[Y\/n\]/);
   assert.equal(store.valid(descriptor, { version: "9.9.9" }), true);
   assert.ok(out.lines.some((l) => /passed the safety check/.test(l)));
 });

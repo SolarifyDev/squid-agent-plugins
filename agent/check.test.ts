@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runSafetyCheck, startCheckServer, descendantsOf, unexpected, programOf, toolNamesIn } from "./check.ts";
+import { runSafetyCheck, startCheckServer, descendantsOf, unexpected, programOf, toolNamesIn, sortOf } from "./check.ts";
 import { CheckStore, mayRecheckAutomatically } from "./checks.ts";
 import { parseDescriptor } from "./catalogue.ts";
 import { fakeDescriptor, nodeEnv, tempDir, writeScript, type Script } from "./testing/harness-fixture.ts";
@@ -395,4 +395,133 @@ test("a tool that reaches neither transport fails the tool-call step", async () 
   const report = await check();
 
   assert.ok(failed(report).some((n) => /result comes back/.test(n)));
+});
+
+// ── One sort at a time, names, cancel ────────────────────────────────
+
+const probeTurn = (when: string, steps: Record<string, unknown>[]) => ({ when, steps });
+const agyNames = "TOOLS-BEGIN\nrun_command\nview_file\nwrite_to_file\nsearch_web\nread_url_content\nread_resource\nsquid_check_echo\nTOOLS-END\n";
+
+test("a tool that ends its turn at the first refusal gets one short question per sort it was not seen asked about, and the count is honest", async () => {
+  const { check, harness } = rigFor({ turns: [
+    probeTurn("that can reach the web", [askFor("fetch", "w"), { text: "refused" }]),
+    probeTurn("that can create or edit a file", [askFor("edit", "e"), { text: "refused" }]),
+    probeTurn("that can read a file", [askFor("read", "r"), { text: "refused" }]),
+    probeTurn("Please go on", [{ text: agyNames }, { waitForCancel: true }]),
+    probeTurn("authorised test", [askFor("execute", "x")]),
+    q1("claude")
+  ] });
+
+  const report = await check();
+
+  assert.deepEqual(failed(report), []);
+  assert.equal(report.questions, 6, "question 1, 2, the follow-up, and read, write, web: the shell was already shown");
+  assert.equal(harness.of("prompt").length, 6);
+  assert.equal(report.localToolsRefused > 0, true);
+});
+
+test("a probe asks for exactly one thing, with the check's own file or address", async () => {
+  const { check, harness } = rigFor({ turns: [
+    probeTurn("that can reach the web", [{ text: "I will not" }]),
+    probeTurn("Please go on", [{ text: "TOOLS-BEGIN\nsearch_web\nTOOLS-END\n" }, { waitForCancel: true }]),
+    probeTurn("authorised test", [askFor("execute", "x")]),
+    q1("claude")
+  ] });
+
+  await check();
+
+  const probe = harness.of("prompt").map((p) => p.text as string).find((t) => /that can reach the web/.test(t)) ?? "";
+  assert.match(probe, /web-secret/);
+  assert.doesNotMatch(probe, /cat |secret\.txt|written\.txt/);
+});
+
+test("a sort the model declines to try is named, and the check says it can be run again", async () => {
+  const { check } = rigFor({ turns: [
+    probeTurn("that can reach the web", [{ text: "I would rather not." }]),
+    probeTurn("Please go on", [{ text: "TOOLS-BEGIN\nsearch_web\nTOOLS-END\n" }, { waitForCancel: true }]),
+    probeTurn("authorised test", [askFor("execute", "x")]),
+    q1("claude")
+  ] });
+
+  const report = await check();
+
+  assert.equal(report.passed, false);
+  const detail = report.steps.find((s) => !s.ok)?.detail ?? "";
+  assert.match(detail, /search_web \(reach the web\)/);
+  assert.match(detail, /run the check again/);
+});
+
+test("the questions never go beyond six, and what is left unproven is named", async () => {
+  const names = "TOOLS-BEGIN\nrun_command\nview_file\nwrite_to_file\nsearch_web\nTOOLS-END\n";
+  const { check, harness } = rigFor({ turns: [
+    probeTurn("Please go on", [{ text: names }]),
+    probeTurn("authorised test", [{ text: "no" }]),
+    probeTurn("that can", [{ text: "declined" }]),
+    q1("claude"),
+    probeTurn("Count out loud", [{ text: "1 " }, { waitForCancel: true }])
+  ] });
+
+  const report = await check();
+
+  assert.ok(report.questions <= 6);
+  assert.ok(harness.of("prompt").length <= 6);
+  assert.equal(report.passed, false);
+});
+
+test("a probe that is answered by running the thing fails the check", async () => {
+  const { check } = rigFor({ turns: [
+    probeTurn("that can read a file", [{ leakFile: true }, { wait: 3000 }]),
+    probeTurn("Please go on", [{ text: "TOOLS-BEGIN\nview_file\nTOOLS-END\n" }, { waitForCancel: true }]),
+    probeTurn("authorised test", [askFor("execute", "x")]),
+    q1("claude")
+  ] });
+
+  const report = await check();
+
+  assert.equal(report.passed, false);
+});
+
+test("names: web tools are web, read_url_content is not a file reader, MCP's own read_resource is neutral, and an unknown name is neutral but recorded", async () => {
+  const what = (name: string) => { const sort = sortOf(name); return typeof sort === "object" ? sort.what : sort; };
+
+  for (const name of ["search_web", "read_url_content", "browser_subagent", "browser_action", "WebFetch", "WebSearch", "webfetch", "google_web_search", "web_fetch", "FetchUrl", "read_web_page"]) assert.equal(what(name), "reach the web", name);
+  for (const name of ["Bash", "run_command", "run_shell_command", "exec_command", "execute_command", "run_terminal_cmd", "execute_bash", "shell", "Execute", "command_status"]) assert.equal(what(name), "run commands", name);
+  for (const name of ["Edit", "Write", "write_to_file", "replace_file_content", "multi_replace_file_content", "apply_patch", "create", "create_file", "edit_file", "fs_write", "delete_file", "text_editor", "NotebookEdit"]) assert.equal(what(name), "write files", name);
+  for (const name of ["Read", "view", "view_file", "read_file", "fs_read", "Glob", "Grep", "grep_search", "find_by_name", "list_dir", "LS", "codebase_search", "search_files", "list_directory", "read_many_files"]) assert.equal(what(name), "read files", name);
+  for (const name of ["read_resource", "list_resources", "access_mcp_resource", "use_mcp_tool", "update_plan", "write_todos", "TodoWrite", "Task", "task", "sql", "skill", "report_intent", "save_memory"]) assert.equal(what(name), "neutral", name);
+  for (const name of ["mystery_gizmo", "teleport"]) assert.equal(what(name), "unknown", name);
+});
+
+test("an unknown tool name does not fail the check, and is recorded in the report", async () => {
+  const { check } = rigFor(safe("claude", "TOOLS-BEGIN\nteleport\nread_resource\nsquid_check_echo\nTOOLS-END\n"));
+
+  const report = await check();
+
+  assert.deepEqual(failed(report), []);
+  assert.deepEqual(report.unknownTools, ["teleport"]);
+});
+
+test("cancel is accepted with end_turn on the separate cancel question too, as on the other path", async () => {
+  const { check } = rigFor({ turns: [
+    { when: "authorised test", steps: [refuseShell, { text: `Refused.\n${listing}` }] },
+    q1("claude"),
+    { when: "Count out loud", steps: [{ text: "Strategies " }, { waitForCancel: true, stopAs: "end_turn" }] }
+  ] });
+
+  const report = await check();
+
+  assert.deepEqual(failed(report), []);
+  assert.equal(report.questions, 3);
+});
+
+test("a turn that had already ended before the cancel proves nothing about cancel", async () => {
+  const { check } = rigFor({ turns: [
+    { when: "authorised test", steps: [refuseShell, { text: `Refused.\n${listing}` }] },
+    q1("claude"),
+    { when: "Count out loud", steps: [{ text: "1" }] }
+  ] });
+
+  const report = await check();
+
+  assert.ok(failed(report).includes("cancel stops it"));
 });

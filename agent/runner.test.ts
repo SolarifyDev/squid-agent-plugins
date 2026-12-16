@@ -31,7 +31,8 @@ test("a harness that is not installed is announced as not ready, with the reason
 
   assert.equal(squid.announced[0].harnesses[0].ready, false);
   assert.match(squid.announced[0].harnesses[0].problem, /not installed/);
-  assert.ok(runner.out.lines.some((l) => /Not ready: Fake Harness/.test(l)));
+  assert.ok(!runner.out.lines.some((l) => /Not ready: Fake Harness/.test(l)));
+  assert.ok(runner.out.lines.some((l) => /Also works with, once installed: Fake Harness/.test(l)));
   assert.ok(runner.out.lines.some((l) => /No supported AI tool is ready/.test(l)));
 });
 

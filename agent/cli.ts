@@ -21,7 +21,7 @@ import { harnessEnvironment } from "./env.ts";
 import { runCommand } from "./command.ts";
 import { createTokenStore, type Exec, type TokenStore } from "./secrets.ts";
 import { harnessHomeOf, sweepWorkdirs, workRoot } from "./workdir.ts";
-import type { Out } from "./ui.ts";
+import { harnessLines, type Out } from "./ui.ts";
 import type { Settings } from "./worker.ts";
 
 export type Parsed = { command: "connect" | "status" | "disconnect" | "sign-in" | "check" | "install" | "help" | "version"; server?: string; code?: string; name?: string; dataDir?: string; harness?: string; yes?: boolean };
@@ -58,7 +58,7 @@ Usage:
   ${runCommand} install [harness] [--yes]
       everything an AI tool still needs, in order: its adapter, its sign-in, its safety check
   ${runCommand} check [harness] [--yes]
-      the same road (it starts wherever the tool is): adapter, sign-in, then the safety check of two short questions
+      the same road (it starts wherever the tool is): adapter, sign-in, then the safety check of two to six short questions
   ${runCommand} status
       show what this computer is connected to
   ${runCommand} disconnect
@@ -313,7 +313,10 @@ async function offerAction(deps: CliDeps, descriptor: Descriptor, action: Action
     return;
   }
 
-  const need = action === "check" ? `${descriptor.displayName} needs a one-time safety check (a few short questions of its own quota).` : `${descriptor.displayName} needs its adapter installed first.`;
+  // A tool that was already answering in Squid here (it has a remembered conversation) before safety checks existed would otherwise just stop: say why, at once.
+  const was = action === "check" && new SessionStore(deps.dataDir).usedBy(descriptor.id);
+  const why = was ? `${descriptor.displayName} was answering in Squid on this computer, but this version only lets a tool answer after a one-time safety check, so it has stopped until then.` : "";
+  const need = action === "check" ? `${why ? `${why} ` : ""}${descriptor.displayName} needs a one-time safety check (two to six short questions of its own quota).` : `${descriptor.displayName} needs its adapter installed first.`;
   const next = action === "install-adapter" ? "install" : "check";
   if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: ${runCommand} ${next} ${descriptor.id}`);
 
@@ -353,13 +356,14 @@ async function runCheckFlow(deps: CliDeps, descriptor: Descriptor, installed: De
   if (!(await ensureAdapter(deps, descriptor, agreed))) return false;
 
   const store = new CheckStore(deps.dataDir);
-  deps.out.say(`Safety check of ${descriptor.displayName}: two short questions (three if stopping it could not be tested in the second), with a fake Squid on this computer. It proves the tool starts isolated, can use Squid's tools, cannot run commands or read files, and stops when asked.`);
+  deps.out.say(`Safety check of ${descriptor.displayName}: two to six short questions (the two it needs; more only if it must be tried on one thing at a time), with a fake Squid on this computer. It proves the tool starts isolated, can use Squid's tools, cannot run commands or read files, and stops when asked.`);
   store.attempted(descriptor.id);
 
   const report = await runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, cancelCeilingMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 8, cancelWaitMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 6, progress: (text) => deps.out.say(`  ${text}`) });
-  if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, localToolsRefused: report.localToolsRefused, questions: report.questions, transport: report.transport });
+  if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, unknownTools: report.unknownTools, localToolsRefused: report.localToolsRefused, questions: report.questions, transport: report.transport });
 
-  deps.out.say(report.passed ? `${descriptor.displayName} passed the safety check and can answer in Squid.` : `${descriptor.displayName} did NOT pass the safety check, so it will not answer in Squid on this computer: ${report.steps.filter((s) => !s.ok).map((s) => s.name).join("; ")}.`);
+  // The steps were printed as they happened; this is the one verdict, with what to do.
+  deps.out.say(report.passed ? `${descriptor.displayName} passed the safety check (${report.questions} questions) and can answer in Squid.` : `${descriptor.displayName} did NOT pass the safety check (${report.questions} questions), so it will not answer in Squid on this computer. The line marked FAILED above says why; if it says the model declined or did not try, run \`${runCommand} check ${descriptor.id}\` again.`);
   return report.passed;
 }
 
@@ -375,7 +379,7 @@ async function setupFlow(args: Parsed, deps: CliDeps): Promise<number> {
   if (!(await ensureAdapter(deps, descriptor, args.yes === true))) return 1;
   if (!(await ensureSignedIn(deps, descriptor, installed))) return 1;
 
-  const cost = `${descriptor.displayName}'s own quota is used for about two short questions.`;
+  const cost = `${descriptor.displayName}'s own quota is used for about two to six short questions.`;
   if (args.yes !== true) {
     if (!deps.interactive || !deps.ask) return deps.out.say(`${cost} Run again with --yes to agree.`), 1;
     if (!/^(|y.*)$/i.test((await deps.ask(`${cost} Go ahead? [Y/n] `)).trim())) return deps.out.say("Not checked."), 1;
@@ -414,13 +418,15 @@ export async function statusCommand(_args: Parsed, deps: CliDeps): Promise<numbe
   out.say(`Computer: ${config.name}`);
 
   const found = await Promise.all(deps.catalogue.all().map((d) => detectAndProbe(deps, d)));
-  for (const harness of found.filter((f) => f.ready || f.executable !== null || deps.catalogue.get(f.id)?.kind !== "listed")) {
+  const { installed, notInstalled } = harnessLines(found.filter((f) => f.ready || f.executable !== null || deps.catalogue.get(f.id)?.kind !== "listed"));
+  for (const harness of installed) {
     out.say(harness.ready ? `Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}` : `Not ready: ${harness.displayName} (${harness.problem})`);
     if (harness.action === "sign-in") out.say(`  To fix: ${runCommand} sign-in ${harness.id}`);
     if (harness.action === "check") out.say(`  To fix: ${runCommand} check ${harness.id}`);
     if (harness.action === "install-adapter") out.say(`  To fix: ${runCommand} install ${harness.id}`);
   }
 
+  if (notInstalled) out.say(`Also works with, once installed: ${notInstalled}`);
   return askServer(deps, config, found);
 }
 

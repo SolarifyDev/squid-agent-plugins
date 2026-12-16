@@ -23,6 +23,11 @@ export function createOut(stdout: Writer = process.stdout, stderr: Writer = proc
   };
 }
 
+// The tools to list under "Ready" / "Not ready": only those found on this computer, then ONE line for the known ones that are not installed.
+export function harnessLines(found: { displayName: string; ready: boolean; version: string | null; problem: string | null; executable: string | null }[]): { installed: typeof found; notInstalled: string } {
+  return { installed: found.filter((f) => f.executable !== null), notInstalled: found.filter((f) => f.executable === null).map((f) => f.displayName).join(", ") };
+}
+
 // Tests and anything that must stay quiet.
 export const silentOut: Out = { say: () => {}, event: () => {}, warn: () => {}, error: () => {} };
 
