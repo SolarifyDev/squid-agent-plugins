@@ -146,13 +146,16 @@ test("the proxy refuses to send the token to an address that is not the server i
 
 test("a redirect is not followed, so the token cannot be sent elsewhere", async (t) => {
   const { squid, channel, link } = await setup(t);
-  squid.fail(/\/mcp$/, 307, 1, { headers: { Location: "http://127.0.0.1:9/steal" } });
+  const elsewhere = await FakeSquid.start();
+  t.after(() => elsewhere.stop());
+  squid.fail(/\/mcp$/, 307, 1, { headers: { Location: `${elsewhere.url}/mcp` } });
   const proxy = startProxy(channel, link, squid.url);
 
   proxy.send({ jsonrpc: "2.0", id: 4, method: "tools/list" });
   const reply = await proxy.next();
 
   assert.ok(reply.error);
+  assert.equal(elsewhere.requests.length, 0, "the redirect target was contacted");
   proxy.child.kill();
 });
 

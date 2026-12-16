@@ -460,3 +460,20 @@ test("a session/prompt error comes back as an error carrying the harness's messa
 
   await assert.rejects(live.runTurn("go", () => {}), /RESOURCE_EXHAUSTED/);
 });
+
+// Wiring: the proxy's token is taken back when the run's turn is over.
+test("once a session is released the proxy has no token to give: a tool call then fails and reaches nobody", async (t) => {
+  const { fake, sessions, request, squid } = await rig(t, { turns: [{ when: "^first", steps: [{ mcp: { tool: "squid_get_context", id: "a1" } }] }, { when: "^second", steps: [{ mcp: { tool: "squid_get_context", id: "a2" } }] }] });
+  const { live } = await sessions.open(request());
+  await live.runTurn("first", () => {});
+  const before = squid.mcp.length;
+
+  sessions.release(live);
+  await wait(100);
+  await live.runTurn("second", () => {});
+
+  const results = fake.of("mcp-result");
+  assert.equal(results[0].result.content[0].text, "done squid_get_context");
+  assert.match(results[1].result.message, /not working on a request/);
+  assert.equal(squid.mcp.length, before, "nothing reached Squid after the release");
+});
