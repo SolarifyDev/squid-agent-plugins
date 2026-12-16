@@ -1,4 +1,5 @@
 // The whole runner against a fake Squid server (PROTOCOL.md) and a scripted fake ACP harness: real processes, real sockets, real proxy.
+import { buildCatalogue } from "./catalogue.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
@@ -23,17 +24,37 @@ test("the runner announces its name, platform, version and the harnesses it foun
   assert.ok(runner.out.lines.some((l) => l.includes("Ready: Fake Harness 9.9.9")));
 });
 
-test("a harness that is not installed is announced as not ready, with the reason, and the person is told", async (t) => {
+test("a harness that is not installed is not reported to Squid, and the person is told it would work", async (t) => {
   const { squid, launch } = await makeRig(t, say("hi"), { descriptor: { detect: { command: "no-such-harness-binary", versionArgs: [] } } });
 
   const runner = await launch();
   await squid.until(() => runner.out.lines.some((l) => /Waiting for questions/.test(l)), "the banner");
 
-  assert.equal(squid.announced[0].harnesses[0].ready, false);
-  assert.match(squid.announced[0].harnesses[0].problem, /not installed/);
+  assert.deepEqual(squid.announced[0].harnesses, [], "Squid lists what is on the computer, not all the tools there are");
   assert.ok(!runner.out.lines.some((l) => /Not ready: Fake Harness/.test(l)));
   assert.ok(runner.out.lines.some((l) => /Also works with, once installed: Fake Harness/.test(l)));
   assert.ok(runner.out.lines.some((l) => /No supported AI tool is ready/.test(l)));
+});
+
+test("a question nobody answers does not keep the computer offline", async (t) => {
+  const { squid, launch } = await makeRig(t, say("hi"));
+  const asked: boolean[] = [];
+
+  await launch({ deps: { checked: () => false, onActionNeeded: (_d: unknown, _a: unknown, mayAsk: boolean) => (asked.push(mayAsk), new Promise(() => {})) } });
+
+  await squid.until(() => asked.length > 0 && squid.requests.some((r) => r.path.includes("/work")), "the runner to poll while the question is open");
+  assert.deepEqual(asked, [true], "no tool can answer yet, so the person is asked");
+});
+
+test("with a tool that is ready, what another one needs is only printed, never asked", async (t) => {
+  const { launch, squid, descriptor } = await makeRig(t, say("hi"));
+  const asked: [string, boolean][] = [];
+  const two = buildCatalogue([descriptor, { ...descriptor, id: "second", displayName: "Second" }]);
+
+  await launch({ deps: { catalogue: two, checked: (d: { id: string }) => d.id === "fake", onActionNeeded: async (d: { id: string }, _a: unknown, mayAsk: boolean) => void asked.push([d.id, mayAsk]) } });
+
+  await squid.until(() => asked.length > 0, "the second tool to be mentioned");
+  assert.deepEqual(asked, [["second", false]]);
 });
 
 test("a server that needs a newer protocol stops the runner with a clear message", async (t) => {

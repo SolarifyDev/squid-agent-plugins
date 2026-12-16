@@ -64,8 +64,7 @@ test("connect from the bundle announces to the server, lists the catalogue's har
   agent.child.kill("SIGINT");
 
   assert.equal(await agent.exit, 0);
-  const ids = squid.announced[0].harnesses.map((h: any) => h.id);
-  assert.ok(ids.includes("antigravity") && ids.includes("claude-code") && ids.includes("codex"));
+  assert.match(agent.out(), /Also works with, once installed: .*(Antigravity|Codex|OpenCode)/, "the catalogue is in the bundle");
   assert.ok(squid.announced[0].harnesses.every((h: any) => h.ready === false), "nothing is installed with an empty PATH");
   assert.equal(squid.announced[0].name, "Bundle Test");
   assert.match(agent.out(), /Connected to .* as Mars/);

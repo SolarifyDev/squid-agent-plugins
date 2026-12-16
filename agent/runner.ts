@@ -30,7 +30,8 @@ export type RunnerDeps = {
   // Whether the safety check was passed on this computer for this version of the tool and this descriptor.
   checked?: (descriptor: Descriptor, installed: Detected) => boolean;
   // A harness that needs the person to do something (sign in, run the check, install an adapter): offered at a terminal, or the command is printed.
-  onActionNeeded?: (descriptor: Descriptor, action: Action) => Promise<void>;
+  // `mayAsk` is false while another tool is already answering: then the command is only printed.
+  onActionNeeded?: (descriptor: Descriptor, action: Action, mayAsk: boolean) => Promise<void>;
   // Forget a passed check (the tool ran something without asking).
   invalidateCheck?: (descriptor: Descriptor) => void;
 };
@@ -93,7 +94,8 @@ export class Runner {
 
     this.checkProtocol(me);
     this.banner(me);
-    await this.offerSignIn(stop);
+    // Beside the work, never before it: a question nobody answers must not keep the computer offline.
+    void this.offerSetup(stop).catch((error) => this.deps.out.warn((error as Error).message));
 
     const watch = watchForSleep({ now: this.deps.now ?? Date.now, intervalMs: this.settings.wakeCheckMs, gapMs: this.settings.wakeGapMs, onWake: () => this.onWake() });
     let presence: NodeJS.Timeout | undefined;
@@ -185,7 +187,7 @@ export class Runner {
   }
 
   private body() {
-    return { ...this.deps.identity, harnesses: this.reported().map(toHarness) };
+    return { ...this.deps.identity, harnesses: this.reported().filter((found) => found.executable !== null).map(toHarness) };
   }
 
   private async announce(stop: AbortSignal): Promise<Me | undefined> {
@@ -205,13 +207,14 @@ export class Runner {
     }
   }
 
-  // Once, at the start: each signed-out harness is offered its sign-in (or the command is printed); afterwards the readiness is checked again.
-  private async offerSignIn(stop: AbortSignal): Promise<void> {
+  // Once, at the start: what each tool still needs. The person is asked only when no tool can answer yet; otherwise the commands are printed and they choose when.
+  private async offerSetup(stop: AbortSignal): Promise<void> {
     const waiting = this.waiting;
     if (waiting.length === 0 || !this.deps.onActionNeeded) return;
 
-    for (const { descriptor, action } of waiting) if (!stop.aborted) await this.deps.onActionNeeded(descriptor, action);
-    await this.refreshAndAnnounce();
+    const mayAsk = ![...this.detected.values()].some((found) => found.ready);
+    for (const { descriptor, action } of waiting) if (!stop.aborted) await this.deps.onActionNeeded(descriptor, action, mayAsk);
+    if (!stop.aborted) await this.refreshAndAnnounce();
   }
 
   private async refreshAndAnnounce(): Promise<void> {

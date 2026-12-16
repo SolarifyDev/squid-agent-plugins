@@ -214,7 +214,7 @@ test("in a terminal connect offers the check, and a yes runs it and the harness 
 test("without a terminal connect prints the check command and carries on", async (t) => {
   const { squid, out, harness } = await connected(t, { interactive: false });
 
-  await squid.until(() => squid.requests.some((r) => r.path.endsWith("/work")), "the runner to be polling");
+  await squid.until(() => squid.requests.some((r) => r.path.endsWith("/work")) && out.lines.some((l) => / Run: /.test(l)), "the runner to be polling");
 
   assert.equal(harness.of("prompt").length, 0);
   assert.ok(out.lines.some((l) => /needs a one-time safety check.*Run: npx github:SolarifyDev\/squid-agent-plugins check fake/.test(l)));
@@ -223,7 +223,7 @@ test("without a terminal connect prints the check command and carries on", async
 test("a declined offer is respected", async (t) => {
   const { squid, out, harness } = await connected(t, { interactive: true, ask: async () => "n" });
 
-  await squid.until(() => squid.requests.some((r) => r.path.endsWith("/work")), "the runner to be polling");
+  await squid.until(() => squid.requests.some((r) => r.path.endsWith("/work")) && out.lines.some((l) => /Skipped/.test(l)), "the runner to be polling");
 
   assert.equal(harness.of("prompt").length, 0);
   assert.ok(out.lines.some((l) => /Skipped\. Run later: npx github:SolarifyDev\/squid-agent-plugins check fake/.test(l)));

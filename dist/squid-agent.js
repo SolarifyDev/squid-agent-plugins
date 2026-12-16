@@ -4066,7 +4066,8 @@ const protocolVersion = 1;
                                                                                                            
                                                                      
                                                                                                                                                     
-                                                                             
+                                                                                                 
+                                                                                              
                                                                    
                                                      
   
@@ -4129,7 +4130,8 @@ class Runner {
 
     this.checkProtocol(me);
     this.banner(me);
-    await this.offerSignIn(stop);
+    // Beside the work, never before it: a question nobody answers must not keep the computer offline.
+    void this.offerSetup(stop).catch((error) => this.deps.out.warn((error         ).message));
 
     const watch = watchForSleep({ now: this.deps.now ?? Date.now, intervalMs: this.settings.wakeCheckMs, gapMs: this.settings.wakeGapMs, onWake: () => this.onWake() });
     let presence                            ;
@@ -4221,7 +4223,7 @@ class Runner {
   }
 
           body() {
-    return { ...this.deps.identity, harnesses: this.reported().map(toHarness) };
+    return { ...this.deps.identity, harnesses: this.reported().filter((found) => found.executable !== null).map(toHarness) };
   }
 
           async announce(stop             )                          {
@@ -4241,13 +4243,14 @@ class Runner {
     }
   }
 
-  // Once, at the start: each signed-out harness is offered its sign-in (or the command is printed); afterwards the readiness is checked again.
-          async offerSignIn(stop             )                {
+  // Once, at the start: what each tool still needs. The person is asked only when no tool can answer yet; otherwise the commands are printed and they choose when.
+          async offerSetup(stop             )                {
     const waiting = this.waiting;
     if (waiting.length === 0 || !this.deps.onActionNeeded) return;
 
-    for (const { descriptor, action } of waiting) if (!stop.aborted) await this.deps.onActionNeeded(descriptor, action);
-    await this.refreshAndAnnounce();
+    const mayAsk = ![...this.detected.values()].some((found) => found.ready);
+    for (const { descriptor, action } of waiting) if (!stop.aborted) await this.deps.onActionNeeded(descriptor, action, mayAsk);
+    if (!stop.aborted) await this.refreshAndAnnounce();
   }
 
           async refreshAndAnnounce()                {
@@ -4647,7 +4650,7 @@ async function work(deps         , server        , token        , name        , 
 
   const api = new SquidApi({ server: server.base, token, version: deps.version });
   const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, transportFor: (descriptor) => new CheckStore(deps.dataDir).get(descriptor.id)?.transport ?? descriptor.mcp, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`), onUnasked: (_id, name, kind) => noteUnasked(deps, name, kind) });
-  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action) => offerAction(deps, descriptor, action), invalidateCheck: (descriptor) => new CheckStore(deps.dataDir).invalidate(descriptor.id), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
+  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action, mayAsk) => offerAction(mayAsk ? deps : { ...deps, interactive: false }, descriptor, action), invalidateCheck: (descriptor) => new CheckStore(deps.dataDir).invalidate(descriptor.id), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
 
   try {
     return (await runner.run(signal)) === "revoked" ? 1 : 0;
