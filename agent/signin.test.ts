@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { probeHarness } from "./probe.ts";
-import { buildCatalogue, parseDescriptor } from "./catalogue.ts";
+import { buildCatalogue, parseDescriptor, type Descriptor } from "./catalogue.ts";
+import { CheckStore } from "./checks.ts";
 import { signInCommand, connectCommand, statusCommand, parseCli, type CliDeps } from "./cli.ts";
 import { recordingOut } from "./ui.ts";
 import { createTokenStore } from "./secrets.ts";
@@ -145,6 +146,7 @@ function cli(over: Partial<CliDeps> = {}, script: Script = { needsLogin: true, t
   const harness = writeScript(tempDir(), script);
   const out = recordingOut();
   const deps: CliDeps = { out, dataDir, catalogue: buildCatalogue([fakeDescriptor(harness.script)]), env: { ...process.env, ...nodeEnv, AWS_SECRET_ACCESS_KEY: "must-not-leak" }, platform: "test-x64", hostname: "Test Computer", version: "0.1.0", proxy: { command: process.execPath, args: [new URL("./main.ts", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")] }, tokenStore: createTokenStore({ dataDir, platform: "freebsd" as NodeJS.Platform, exec: async () => ({ code: 1, stdout: "", stderr: "" }) }), settings: fastSettings, signInStdio: "ignore", startMs: 5000, killGraceMs: 300, ...over };
+  new CheckStore(dataDir).pass(deps.catalogue.get("fake") as Descriptor, { version: "9.9.9" }, false);
   return { dataDir, harness, out, deps };
 }
 

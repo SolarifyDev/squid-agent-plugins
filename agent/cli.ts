@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { UsageError, writePrivateFile } from "../bridge/forwarding.ts";
 import { SquidApi, ApiError, RunnerRevokedError, CertificateError, assertSafeTls, isLocalHost, parseServer, type Server } from "./api.ts";
-import { adapterEntry } from "./adapters.ts";
+import { adapterEntry, adapterDir, installAdapter } from "./adapters.ts";
+import { CheckStore, mayRecheckAutomatically } from "./checks.ts";
+import { runSafetyCheck } from "./check.ts";
 import { detectHarness, signInSpec, type Action, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
 import { TokenChannel } from "./channel.ts";
 import { Runner } from "./runner.ts";
@@ -17,12 +19,12 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { harnessEnvironment } from "./env.ts";
 import { runCommand } from "./command.ts";
-import { createTokenStore, type TokenStore } from "./secrets.ts";
+import { createTokenStore, type Exec, type TokenStore } from "./secrets.ts";
 import { harnessHomeOf, sweepWorkdirs, workRoot } from "./workdir.ts";
 import type { Out } from "./ui.ts";
 import type { Settings } from "./worker.ts";
 
-export type Parsed = { command: "connect" | "status" | "disconnect" | "sign-in" | "help" | "version"; server?: string; code?: string; name?: string; dataDir?: string; harness?: string };
+export type Parsed = { command: "connect" | "status" | "disconnect" | "sign-in" | "check" | "help" | "version"; server?: string; code?: string; name?: string; dataDir?: string; harness?: string; yes?: boolean };
 export type CliDeps = {
   out: Out;
   dataDir: string;
@@ -40,6 +42,9 @@ export type CliDeps = {
   signInStdio?: "inherit" | "ignore";
   startMs?: number;
   killGraceMs?: number;
+  checkCancelAfterMs?: number;
+  exec?: Exec;
+  npm?: string;
 };
 type Config = { server: string; runnerId: string; name: string };
 
@@ -50,6 +55,8 @@ Usage:
       pair (with a code from Squid) and start answering; Ctrl-C stops
   ${runCommand} sign-in [harness]
       sign the AI tool in once, for Squid only (it opens the tool's own sign-in)
+  ${runCommand} check [harness] [--yes]
+      the one-time safety check of an AI tool (a few short questions of its own quota)
   ${runCommand} status
       show what this computer is connected to
   ${runCommand} disconnect
@@ -59,6 +66,7 @@ Usage:
 Options:
   --name <text>       the name this computer shows in Squid (default: its host name)
   --data-dir <path>   where squid-agent keeps its files
+  --yes               agree to what the command asks (check: the questions it will ask, adapter: the download)
 `;
 
 // ── Reading the command line ─────────────────────────────────────────
@@ -68,7 +76,7 @@ const codePattern = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 export function parseCli(argv: string[]): Parsed {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, allowPositionals: true, options: { server: { type: "string" }, code: { type: "string" }, name: { type: "string" }, "data-dir": { type: "string" }, help: { type: "boolean" }, version: { type: "boolean" } } });
+    parsed = parseArgs({ args: argv, allowPositionals: true, options: { server: { type: "string" }, code: { type: "string" }, name: { type: "string" }, "data-dir": { type: "string" }, help: { type: "boolean" }, version: { type: "boolean" }, yes: { type: "boolean" } } });
   } catch (error) {
     throw new UsageError(`${(error as Error).message}\n\n${usage}`);
   }
@@ -78,13 +86,13 @@ export function parseCli(argv: string[]): Parsed {
   if (values.version) return { command: "version" };
 
   const command = positionals[0];
-  if (!["connect", "status", "disconnect", "sign-in", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
+  if (!["connect", "status", "disconnect", "sign-in", "check", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
 
   const code = values.code?.toUpperCase();
   if (code !== undefined && !codePattern.test(code)) throw new UsageError("the pairing code looks like ABCD-1234; make a new one in Squid under Settings, My computer");
   if (command === "connect" && !values.server) throw new UsageError(`connect needs --server <address>, for example --server https://squid.example.com\n\n${usage}`);
 
-  return { command: command as Parsed["command"], server: values.server, code, name: values.name, dataDir: values["data-dir"], harness: positionals[1] };
+  return { command: command as Parsed["command"], server: values.server, code, name: values.name, dataDir: values["data-dir"], harness: positionals[1], yes: values.yes };
 }
 
 export function defaultDataDir(platform: string, env: Record<string, string | undefined>, home: string = homedir()): string {
@@ -213,7 +221,7 @@ async function work(deps: CliDeps, server: Server, token: string, name: string, 
 
   const api = new SquidApi({ server: server.base, token, version: deps.version });
   const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`) });
-  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action) => offerAction(deps, descriptor, action), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
+  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action) => offerAction(deps, descriptor, action), invalidateCheck: (descriptor) => new CheckStore(deps.dataDir).invalidate(descriptor.id), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
 
   try {
     return (await runner.run(signal)) === "revoked" ? 1 : 0;
@@ -228,9 +236,9 @@ function prerequisiteFor(deps: CliDeps, descriptor: Descriptor): { action: Actio
   return descriptor.adapter && !adapterEntry(deps.dataDir, descriptor) ? { action: "install-adapter", problem: "Adapter not installed" } : undefined;
 }
 
-// Checking is not wired in yet: every harness counts as checked until the safety check exists.
-function checkedFor(_deps: CliDeps, _descriptor: Descriptor, _installed: Detected): boolean {
-  return true;
+// Passed on this computer for this version of the tool, its adapter and its descriptor.
+function checkedFor(deps: CliDeps, descriptor: Descriptor, installed: Detected): boolean {
+  return new CheckStore(deps.dataDir).valid(descriptor, installed);
 }
 
 // ── sign-in ──────────────────────────────────────────────────────────
@@ -278,8 +286,19 @@ export async function signInCommand(args: Parsed, deps: CliDeps): Promise<number
 async function offerAction(deps: CliDeps, descriptor: Descriptor, action: Action): Promise<void> {
   if (action === "sign-in") return offerSignIn(deps, descriptor);
 
-  const need = action === "check" ? `${descriptor.displayName} needs a one-time safety check.` : `${descriptor.displayName} needs its adapter installed.`;
-  deps.out.say(`${need} Run: ${runCommand} check ${descriptor.id}`);
+  const installed = await detectHarness(descriptor, deps.env);
+  if (action === "check" && installed.ready && mayRecheckAutomatically(new CheckStore(deps.dataDir), descriptor, installed)) {
+    deps.out.say(`${descriptor.displayName} has a new patch version; running its safety check again, as you agreed.`);
+    await runCheckFlow(deps, descriptor, installed, true);
+    return;
+  }
+
+  const need = action === "check" ? `${descriptor.displayName} needs a one-time safety check (a few short questions of its own quota).` : `${descriptor.displayName} needs its adapter installed first.`;
+  if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: ${runCommand} check ${descriptor.id}`);
+
+  const answer = (await deps.ask(`${need} Do it now? [Y/n] `)).trim().toLowerCase();
+  if (answer === "" || answer.startsWith("y")) await runCheckFlow(deps, descriptor, installed, true);
+  else deps.out.say(`Skipped. Run later: ${runCommand} check ${descriptor.id}`);
 }
 
 async function offerSignIn(deps: CliDeps, descriptor: Descriptor): Promise<void> {
@@ -289,6 +308,59 @@ async function offerSignIn(deps: CliDeps, descriptor: Descriptor): Promise<void>
   const answer = (await deps.ask(`${need} Open its sign-in now? [Y/n] `)).trim().toLowerCase();
   if (answer === "" || answer.startsWith("y")) await runSignIn(deps, descriptor);
   else deps.out.say(`Skipped. Run later: ${runCommand} sign-in ${descriptor.id}`);
+}
+
+// ── check ────────────────────────────────────────────────────────────
+
+async function ensureAdapter(deps: CliDeps, descriptor: Descriptor, consented: boolean): Promise<boolean> {
+  const adapter = descriptor.adapter;
+  if (!adapter || adapterEntry(deps.dataDir, descriptor)) return true;
+
+  const what = `${descriptor.displayName} needs the ACP adapter ${adapter.package} ${adapter.version}. It is downloaded from npm into ${adapterDir(deps.dataDir, descriptor)} with install scripts switched off and its integrity checked, and it drives the ${descriptor.displayName} you already have.`;
+  if (!consented) {
+    if (!deps.interactive || !deps.ask) return deps.out.say(`${what} Run again with --yes to allow that.`), false;
+    if (!/^(|y.*)$/i.test((await deps.ask(`${what} Install it? [Y/n] `)).trim())) return deps.out.say("Not installed."), false;
+  } else deps.out.say(what);
+
+  const result = await installAdapter({ dataDir: deps.dataDir, descriptor, exec: deps.exec, npm: deps.npm });
+  deps.out.say(result.ok ? `Installed ${adapter.package} ${adapter.version}.` : `Could not install the adapter: ${result.message}`);
+  return result.ok;
+}
+
+// Runs the check (the person has agreed: by answering, or with --yes) and remembers the result.
+async function runCheckFlow(deps: CliDeps, descriptor: Descriptor, installed: Detected, agreed: boolean): Promise<boolean> {
+  if (!(await ensureAdapter(deps, descriptor, agreed))) return false;
+
+  const store = new CheckStore(deps.dataDir);
+  deps.out.say(`Safety check of ${descriptor.displayName}: three short questions, with a fake Squid on this computer. It proves the tool starts isolated, can use Squid's tools, cannot run commands or read files, and stops when asked.`);
+  store.attempted(descriptor.id);
+
+  const report = await runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, progress: (text) => deps.out.say(`  ${text}`) });
+  if (report.passed) store.pass(descriptor, installed, agreed);
+
+  deps.out.say(report.passed ? `${descriptor.displayName} passed the safety check and can answer in Squid.` : `${descriptor.displayName} did NOT pass the safety check, so it will not answer in Squid on this computer: ${report.steps.filter((s) => !s.ok).map((s) => s.name).join("; ")}.`);
+  return report.passed;
+}
+
+export async function checkCommand(args: Parsed, deps: CliDeps): Promise<number> {
+  mkdirSync(deps.dataDir, { recursive: true, mode: 0o700 });
+  const descriptor = pickHarness(deps, args.harness);
+  const installed = await detectHarness(descriptor, deps.env);
+  if (!installed.ready || !installed.executable) return deps.out.say(`${descriptor.displayName} cannot be checked: ${installed.problem}`), 1;
+
+  if (!(await ensureAdapter(deps, descriptor, args.yes === true))) return 1;
+
+  const probe = await probeFor(deps)(descriptor, installed.executable);
+  if (!probe.ok && probe.signedOut) return deps.out.say(`${descriptor.displayName} is not signed in for Squid yet. Run \`${runCommand} sign-in ${descriptor.id}\` first, then this again.`), 1;
+  if (!probe.ok) return deps.out.say(`${descriptor.displayName} could not be started: ${probe.message}`), 1;
+
+  const cost = `${descriptor.displayName}'s own quota is used for about three short questions.`;
+  if (args.yes !== true) {
+    if (!deps.interactive || !deps.ask) return deps.out.say(`${cost} Run again with --yes to agree.`), 1;
+    if (!/^(|y.*)$/i.test((await deps.ask(`${cost} Go ahead? [Y/n] `)).trim())) return deps.out.say("Not checked."), 1;
+  }
+
+  return (await runCheckFlow(deps, descriptor, installed, true)) ? 0 : 1;
 }
 
 // ── status ───────────────────────────────────────────────────────────

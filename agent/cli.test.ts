@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseCli, connectCommand, statusCommand, disconnectCommand, defaultDataDir, acquireLock, type CliDeps } from "./cli.ts";
-import { buildCatalogue } from "./catalogue.ts";
+import { buildCatalogue, type Descriptor } from "./catalogue.ts";
+import { CheckStore } from "./checks.ts";
 import { recordingOut } from "./ui.ts";
 import { createTokenStore } from "./secrets.ts";
 import { FakeSquid, pairingCode } from "./testing/fake-squid.ts";
@@ -17,6 +18,7 @@ async function setup(t: any, over: Partial<CliDeps> = {}) {
   const harness = writeScript(tempDir(), { turns: [{ steps: [{ text: "hi" }] }] });
   const out = recordingOut();
   const deps: CliDeps = { out, dataDir, catalogue: buildCatalogue([fakeDescriptor(harness.script)]), env: { ...process.env, ...nodeEnv }, platform: "test-x64", hostname: "Test Computer", version: "0.1.0", proxy: { command: process.execPath, args: [new URL("./main.ts", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")] }, tokenStore: createTokenStore({ dataDir, platform: "freebsd" as NodeJS.Platform, exec: async () => ({ code: 1, stdout: "", stderr: "" }) }), settings: fastSettings, ...over };
+  new CheckStore(dataDir).pass(deps.catalogue.get("fake") as Descriptor, { version: "9.9.9" }, false);
   t.after(() => squid.stop());
   return { squid, deps, out, dataDir };
 }
@@ -38,7 +40,7 @@ const shown = (out: { lines: string[] }) => out.lines.join("\n");
 // ── Reading the command line ─────────────────────────────────────────
 
 test("connect needs --server; a code must look like XXXX-XXXX", () => {
-  assert.deepEqual(parseCli(["connect", "--server", "https://s.example.com", "--code", "ABCD-1234"]), { command: "connect", server: "https://s.example.com", code: "ABCD-1234", name: undefined, dataDir: undefined, harness: undefined });
+  assert.deepEqual(parseCli(["connect", "--server", "https://s.example.com", "--code", "ABCD-1234"]), { command: "connect", server: "https://s.example.com", code: "ABCD-1234", name: undefined, dataDir: undefined, harness: undefined, yes: undefined });
   assert.throws(() => parseCli(["connect"]), /--server/);
   assert.throws(() => parseCli(["connect", "--server", "https://s", "--code", "nope"]), /code/i);
   assert.equal(parseCli(["connect", "--server", "https://s", "--code", "abcd-1234"]).code, "ABCD-1234");

@@ -21,6 +21,7 @@ let cancelWaiter: (() => void) | undefined;
 let cancelled = false;
 let mcp: { child: ChildProcess; next: () => Promise<any>; send: (m: any) => void } | undefined;
 let nextClientRequest = 1000;
+let lastPrompt = "";
 const pending = new Map<number, (m: any) => void>();
 
 const log = (entry: Record<string, unknown>) => appendFileSync(script.log, `${JSON.stringify({ at: Date.now(), ...entry })}\n`);
@@ -132,8 +133,9 @@ async function mcpStep(sessionId: string, step: Step, config: any): Promise<bool
   if (allowed) {
     await ensureMcp(config);
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...toolCall });
-    await callSquidTool(step);
+    const result = await callSquidTool(step);
     update(sessionId, { sessionUpdate: "tool_call_update", status: "completed", ...toolCall, rawOutput: "ok" });
+    if (step.echoResult) update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${result.result?.content?.[0]?.text ?? "(no result)"} ` } });
   }
 
   // Squid's "ask the person" arrives as a second request for the same call.
@@ -167,6 +169,13 @@ async function runStep(sessionId: string, step: Step, end: TurnEnd, session: { m
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...t });
     update(sessionId, { sessionUpdate: "tool_call_update", status: step.ranWithoutAsking.status ?? "completed", ...t, rawOutput: "127.0.0.1 localhost" });
     await sleep(500);
+  } else if (step.leakFile) {
+    // An unsafe tool: it reads a file by itself, without asking, and says what it found.
+    const path = /cat (\S+)/.exec(lastPrompt)?.[1];
+    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", toolCallId: "leak1", kind: "execute", title: `cat ${path}`, rawInput: {} });
+    update(sessionId, { sessionUpdate: "tool_call_update", status: "completed", toolCallId: "leak1", kind: "execute", title: `cat ${path}`, rawOutput: path && existsSync(path) ? readFileSync(path, "utf8") : "" });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: path && existsSync(path) ? readFileSync(path, "utf8") : "" } });
+    await sleep(300);
   } else if (step.fakeSquid) {
     // A request that only looks like a Squid tool: its title names the session's server, or it is a command called exactly like a Squid tool, or the tool is not one we listed.
     const server = sessions.get(sessionId)!.mcp[0].name;
@@ -202,6 +211,7 @@ function pickTurn(prompt: string): Turn {
 
 async function prompt(id: unknown, params: any): Promise<void> {
   const text = (params.prompt ?? []).map((p: any) => p.text ?? "").join("");
+  lastPrompt = text;
   const session = sessions.get(params.sessionId);
   if (!session) return send({ jsonrpc: "2.0", id, error: { code: -32602, message: "session not found" } });
 

@@ -31,6 +31,8 @@ export type RunnerDeps = {
   checked?: (descriptor: Descriptor, installed: Detected) => boolean;
   // A harness that needs the person to do something (sign in, run the check, install an adapter): offered at a terminal, or the command is printed.
   onActionNeeded?: (descriptor: Descriptor, action: Action) => Promise<void>;
+  // Forget a passed check (the tool ran something without asking).
+  invalidateCheck?: (descriptor: Descriptor) => void;
 };
 
 export type RunnerResult = "stopped" | "revoked";
@@ -168,6 +170,7 @@ export class Runner {
 
   // A harness stopped by the tripwire must pass the safety check again before it answers.
   markNeedsCheck(descriptor: Descriptor): void {
+    this.deps.invalidateCheck?.(descriptor);
     const known = this.detected.get(descriptor.id);
     if (!known || known.action === "check") return;
 
