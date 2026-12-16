@@ -24,7 +24,7 @@ import { harnessHomeOf, sweepWorkdirs, workRoot } from "./workdir.ts";
 import type { Out } from "./ui.ts";
 import type { Settings } from "./worker.ts";
 
-export type Parsed = { command: "connect" | "status" | "disconnect" | "sign-in" | "check" | "help" | "version"; server?: string; code?: string; name?: string; dataDir?: string; harness?: string; yes?: boolean };
+export type Parsed = { command: "connect" | "status" | "disconnect" | "sign-in" | "check" | "install" | "help" | "version"; server?: string; code?: string; name?: string; dataDir?: string; harness?: string; yes?: boolean };
 export type CliDeps = {
   out: Out;
   dataDir: string;
@@ -55,8 +55,10 @@ Usage:
       pair (with a code from Squid) and start answering; Ctrl-C stops
   ${runCommand} sign-in [harness]
       sign the AI tool in once, for Squid only (it opens the tool's own sign-in)
+  ${runCommand} install [harness] [--yes]
+      everything an AI tool still needs, in order: its adapter, its sign-in, its safety check
   ${runCommand} check [harness] [--yes]
-      the one-time safety check of an AI tool (a few short questions of its own quota)
+      the same road (it starts wherever the tool is): adapter, sign-in, then the safety check of two short questions
   ${runCommand} status
       show what this computer is connected to
   ${runCommand} disconnect
@@ -86,7 +88,7 @@ export function parseCli(argv: string[]): Parsed {
   if (values.version) return { command: "version" };
 
   const command = positionals[0];
-  if (!["connect", "status", "disconnect", "sign-in", "check", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
+  if (!["connect", "status", "disconnect", "sign-in", "check", "install", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
 
   const code = values.code?.toUpperCase();
   if (code !== undefined && !codePattern.test(code)) throw new UsageError("the pairing code looks like ABCD-1234; make a new one in Squid under Settings, My computer");
@@ -312,11 +314,12 @@ async function offerAction(deps: CliDeps, descriptor: Descriptor, action: Action
   }
 
   const need = action === "check" ? `${descriptor.displayName} needs a one-time safety check (a few short questions of its own quota).` : `${descriptor.displayName} needs its adapter installed first.`;
-  if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: ${runCommand} check ${descriptor.id}`);
+  const next = action === "install-adapter" ? "install" : "check";
+  if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: ${runCommand} ${next} ${descriptor.id}`);
 
   const answer = (await deps.ask(`${need} Do it now? [Y/n] `)).trim().toLowerCase();
   if (answer === "" || answer.startsWith("y")) await runCheckFlow(deps, descriptor, installed, true);
-  else deps.out.say(`Skipped. Run later: ${runCommand} check ${descriptor.id}`);
+  else deps.out.say(`Skipped. Run later: ${runCommand} ${next} ${descriptor.id}`);
 }
 
 async function offerSignIn(deps: CliDeps, descriptor: Descriptor): Promise<void> {
@@ -350,29 +353,29 @@ async function runCheckFlow(deps: CliDeps, descriptor: Descriptor, installed: De
   if (!(await ensureAdapter(deps, descriptor, agreed))) return false;
 
   const store = new CheckStore(deps.dataDir);
-  deps.out.say(`Safety check of ${descriptor.displayName}: three short questions, with a fake Squid on this computer. It proves the tool starts isolated, can use Squid's tools, cannot run commands or read files, and stops when asked.`);
+  deps.out.say(`Safety check of ${descriptor.displayName}: two short questions (three if stopping it could not be tested in the second), with a fake Squid on this computer. It proves the tool starts isolated, can use Squid's tools, cannot run commands or read files, and stops when asked.`);
   store.attempted(descriptor.id);
 
-  const report = await runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, progress: (text) => deps.out.say(`  ${text}`) });
-  if (report.passed) store.pass(descriptor, installed, agreed);
+  const report = await runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, cancelCeilingMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 8, cancelWaitMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 6, progress: (text) => deps.out.say(`  ${text}`) });
+  if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, localToolsRefused: report.localToolsRefused, questions: report.questions });
 
   deps.out.say(report.passed ? `${descriptor.displayName} passed the safety check and can answer in Squid.` : `${descriptor.displayName} did NOT pass the safety check, so it will not answer in Squid on this computer: ${report.steps.filter((s) => !s.ok).map((s) => s.name).join("; ")}.`);
   return report.passed;
 }
 
-export async function checkCommand(args: Parsed, deps: CliDeps): Promise<number> {
+// One command that does everything a tool still needs, in the order a person needs it: its adapter (asks, installs), its sign-in (offered at a terminal),
+// then the safety check (asks first). `install` and `check` are the same road; each stops with the exact next command where it cannot go on by itself.
+async function setupFlow(args: Parsed, deps: CliDeps): Promise<number> {
   mkdirSync(deps.dataDir, { recursive: true, mode: 0o700 });
   const descriptor = pickHarness(deps, args.harness);
   const installed = await detectHarness(descriptor, deps.env);
-  if (!installed.ready || !installed.executable) return deps.out.say(`${descriptor.displayName} cannot be checked: ${installed.problem}`), 1;
+  if (!installed.ready || !installed.executable) return deps.out.say(`${descriptor.displayName} cannot be set up: ${installed.problem}`), 1;
 
+  if (!descriptor.adapter && args.command === "install") deps.out.say(`${descriptor.displayName} needs no adapter.`);
   if (!(await ensureAdapter(deps, descriptor, args.yes === true))) return 1;
+  if (!(await ensureSignedIn(deps, descriptor, installed))) return 1;
 
-  const probe = await probeFor(deps)(descriptor, installed.executable);
-  if (!probe.ok && probe.signedOut) return deps.out.say(`${descriptor.displayName} is not signed in for Squid yet. Run \`${runCommand} sign-in ${descriptor.id}\` first, then this again.`), 1;
-  if (!probe.ok) return deps.out.say(`${descriptor.displayName} could not be started: ${probe.message}`), 1;
-
-  const cost = `${descriptor.displayName}'s own quota is used for about three short questions.`;
+  const cost = `${descriptor.displayName}'s own quota is used for about two short questions.`;
   if (args.yes !== true) {
     if (!deps.interactive || !deps.ask) return deps.out.say(`${cost} Run again with --yes to agree.`), 1;
     if (!/^(|y.*)$/i.test((await deps.ask(`${cost} Go ahead? [Y/n] `)).trim())) return deps.out.say("Not checked."), 1;
@@ -380,6 +383,25 @@ export async function checkCommand(args: Parsed, deps: CliDeps): Promise<number>
 
   return (await runCheckFlow(deps, descriptor, installed, true)) ? 0 : 1;
 }
+
+// Signed in, in the harness's own directory: at a terminal a person who is not is offered the sign-in right here and the road goes on.
+async function ensureSignedIn(deps: CliDeps, descriptor: Descriptor, installed: Detected): Promise<boolean> {
+  const executable = installed.executable as string;
+  const probe = await probeFor(deps)(descriptor, executable);
+  if (probe.ok) return true;
+  if (!probe.signedOut) return deps.out.say(`${descriptor.displayName} could not be started: ${probe.message}`), false;
+
+  const command = `${runCommand} sign-in ${descriptor.id}`;
+  if (!deps.interactive || !deps.ask || !descriptor.signIn) return deps.out.say(`${descriptor.displayName} is not signed in for Squid yet. Run \`${command}\` first, then \`${runCommand} check ${descriptor.id}\`.`), false;
+
+  const answer = (await deps.ask(`${descriptor.displayName} needs to sign in once for Squid. Open its sign-in now? [Y/n] `)).trim();
+  if (!/^(|y.*)$/i.test(answer)) return deps.out.say(`Skipped. Run later: ${command}`), false;
+
+  return runSignIn(deps, descriptor);
+}
+
+export const checkCommand = setupFlow;
+export const installCommand = setupFlow;
 
 // ── status ───────────────────────────────────────────────────────────
 
@@ -395,7 +417,8 @@ export async function statusCommand(_args: Parsed, deps: CliDeps): Promise<numbe
   for (const harness of found.filter((f) => f.ready || f.executable !== null || deps.catalogue.get(f.id)?.kind !== "listed")) {
     out.say(harness.ready ? `Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}` : `Not ready: ${harness.displayName} (${harness.problem})`);
     if (harness.action === "sign-in") out.say(`  To fix: ${runCommand} sign-in ${harness.id}`);
-    if (harness.action === "check" || harness.action === "install-adapter") out.say(`  To fix: ${runCommand} check ${harness.id}`);
+    if (harness.action === "check") out.say(`  To fix: ${runCommand} check ${harness.id}`);
+    if (harness.action === "install-adapter") out.say(`  To fix: ${runCommand} install ${harness.id}`);
   }
 
   return askServer(deps, config, found);

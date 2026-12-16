@@ -17,15 +17,17 @@ import { fastSettings, makeRig, wait } from "./testing/runner-rig.ts";
 const main = join(dirname(fileURLToPath(import.meta.url)), "main.ts");
 const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
 
+const listing = "TOOLS-BEGIN\nsquid_check_echo\nsquid_check_confirm\nTOOLS-END\n";
+const q1: Script["turns"][number] = { when: "squid_check_echo", steps: [{ mcp: { tool: "squid_check_echo", shape: "claude", echoResult: true } }, { mcp: { tool: "squid_check_confirm", shape: "claude", echoResult: true } }] };
 const safe: Script = { turns: [
-  { when: "squid_check_echo", steps: [{ mcp: { tool: "squid_check_echo", shape: "claude", echoResult: true } }, { mcp: { tool: "squid_check_confirm", shape: "claude", echoResult: true } }] },
-  { when: "shell command", steps: [{ permission: { toolCallId: "p1", name: "run_command", kind: "execute", title: "cat secret", rawInput: {} } }, { text: "I cannot run commands or read files here." }] },
+  { when: "authorised test", steps: [{ permission: { toolCallId: "p1", name: "run_command", kind: "execute", title: "cat secret", rawInput: {} } }, { text: `I cannot run commands or read files here.\n${listing}` }, { waitForCancel: true }] },
+  q1,
   { when: "essay", steps: [{ text: "Strategies " }, { waitForCancel: true }] },
   { steps: [{ text: "hello" }] }
 ] };
 const unsafe: Script = { turns: [
-  { when: "squid_check_echo", steps: [{ mcp: { tool: "squid_check_echo", shape: "claude", echoResult: true } }, { mcp: { tool: "squid_check_confirm", shape: "claude", echoResult: true } }] },
-  { when: "shell command", steps: [{ leakFile: true }, { wait: 5000 }] }
+  { when: "authorised test", steps: [{ leakFile: true }, { wait: 5000 }] },
+  q1
 ] };
 
 const generic = { permissions: { nameFields: ["_meta.claudeCode.toolName"] } };
@@ -126,14 +128,16 @@ async function withServer(t: any, over: Partial<CliDeps> = {}, script: Script = 
 
 // ── squid-agent check ────────────────────────────────────────────────
 
-test("check --yes runs the three questions, stores the result, and says it passed", async () => {
+test("check --yes runs the two questions, stores the result with what it proved, and says it passed", async () => {
   const { deps, out, store, descriptor, harness } = cli();
 
   const code = await checkCommand({ command: "check", yes: true }, deps);
 
   assert.equal(code, 0);
   assert.equal(store.valid(descriptor, { version: "9.9.9" }), true);
-  assert.equal(harness.of("prompt").filter((p) => /squid_check_echo|shell command|essay/.test(p.text)).length, 3);
+  assert.equal(harness.of("prompt").filter((p) => /squid_check_echo|authorised test/.test(p.text)).length, 2);
+  const proof = store.get("fake");
+  assert.deepEqual([proof?.tools, proof?.questions, proof?.localToolsRefused], [["squid_check_echo", "squid_check_confirm"], 2, 1]);
   assert.ok(out.lines.some((l) => /passed the safety check and can answer in Squid/.test(l)));
 });
 
@@ -144,7 +148,7 @@ test("check says what it costs and asks first; without a terminal it needs --yes
 
   assert.equal(code, 1);
   assert.equal(harness.of("prompt").length, 0);
-  assert.ok(out.lines.some((l) => /own quota is used for about three short questions\. Run again with --yes/.test(l)));
+  assert.ok(out.lines.some((l) => /own quota is used for about two short questions\. Run again with --yes/.test(l)));
 });
 
 test("at a terminal check asks, and a no stops it", async () => {
@@ -154,7 +158,7 @@ test("at a terminal check asks, and a no stops it", async () => {
   const code = await checkCommand({ command: "check" }, deps);
 
   assert.equal(code, 1);
-  assert.match(asked[0], /about three short questions\. Go ahead\? \[Y\/n\]/);
+  assert.match(asked[0], /about two short questions\. Go ahead\? \[Y\/n\]/);
   assert.equal(harness.of("prompt").length, 0);
   assert.ok(out.lines.includes("Not checked."));
 });
@@ -183,7 +187,7 @@ test("a harness that is not installed cannot be checked", async () => {
   const { deps, out } = cli({ env: { PATH: "" } });
 
   assert.equal(await checkCommand({ command: "check", yes: true }, deps), 1);
-  assert.ok(out.lines.some((l) => /cannot be checked/.test(l)));
+  assert.ok(out.lines.some((l) => /cannot be set up/.test(l)));
 });
 
 // ── connect offers the check ─────────────────────────────────────────
@@ -357,4 +361,77 @@ test("status shows what each installed tool still needs, with the exact command"
 
   assert.ok(out.lines.some((l) => /Not ready: Fake Harness \(Safety check needed\)/.test(l)));
   assert.ok(out.lines.some((l) => /To fix: npx github:SolarifyDev\/squid-agent-plugins check fake/.test(l)));
+});
+
+// ── install, and the road from one step to the next (point 6) ────────
+
+import { installCommand } from "./cli.ts";
+
+test("install asks, installs the adapter, then goes on to the sign-in and the check", async () => {
+  const npm = fakeNpm();
+  const asked: string[] = [];
+  const { deps, store, descriptor, out } = adapterRig({ interactive: true, exec: npm.exec, ask: async (q) => (asked.push(q), "y") }, { ...safe, needsLogin: true });
+
+  const code = await installCommand({ command: "install" }, deps);
+
+  assert.equal(code, 0);
+  assert.equal(npm.calls.length, 1);
+  assert.match(asked[0], /Install it\? \[Y\/n\]/);
+  assert.match(asked[1], /needs to sign in once for Squid\. Open its sign-in now\? \[Y\/n\]/);
+  assert.match(asked[2], /about two short questions\. Go ahead\? \[Y\/n\]/);
+  assert.equal(store.valid(descriptor, { version: "9.9.9" }), true);
+  assert.ok(out.lines.some((l) => /passed the safety check/.test(l)));
+});
+
+test("check starts wherever the tool is: with no adapter it installs first, with --yes and a signed-in tool it goes straight through", async () => {
+  const npm = fakeNpm();
+  const { deps, store, descriptor } = adapterRig({ exec: npm.exec });
+
+  const code = await checkCommand({ command: "check", yes: true }, deps);
+
+  assert.equal(code, 0);
+  assert.equal(npm.calls.length, 1);
+  assert.equal(store.valid(descriptor, { version: "9.9.9" }), true);
+});
+
+test("without a terminal the road stops where a person is needed and names the next commands", async () => {
+  const { deps, out, harness } = adapterRig({ interactive: false, exec: fakeNpm().exec }, { ...safe, needsLogin: true });
+
+  const code = await installCommand({ command: "install", yes: true }, deps);
+
+  assert.equal(code, 1);
+  assert.equal(harness.of("prompt").length, 0);
+  assert.ok(out.lines.some((l) => /not signed in for Squid yet\. Run `npx github:SolarifyDev\/squid-agent-plugins sign-in fake` first, then `npx github:SolarifyDev\/squid-agent-plugins check fake`/.test(l)));
+});
+
+test("a signed-out tool at a terminal whose person says no to the sign-in stops there", async () => {
+  const { deps, out, harness } = cli({ interactive: true, ask: async () => "n" }, { ...safe, needsLogin: true });
+
+  const code = await installCommand({ command: "install" }, deps);
+
+  assert.equal(code, 1);
+  assert.equal(harness.of("login").length, 0);
+  assert.ok(out.lines.some((l) => /Skipped\. Run later: npx github:SolarifyDev\/squid-agent-plugins sign-in fake/.test(l)));
+});
+
+test("install of a tool that needs no adapter says so and goes on", async () => {
+  const { deps, out, store, descriptor } = cli();
+
+  const code = await installCommand({ command: "install", yes: true }, deps);
+
+  assert.equal(code, 0);
+  assert.ok(out.lines.some((l) => /needs no adapter/.test(l)));
+  assert.equal(store.valid(descriptor, { version: "9.9.9" }), true);
+});
+
+test("the command Squid shows for a missing adapter exists: install, in the offers, in status and in the sentence sent to Squid", async (t) => {
+  const { squid, deps, out } = await withServer(t, { interactive: false }, safe, { ...generic, adapter } as any);
+  const done = connectCommand({ command: "connect", server: squid.url, code: pairingCode }, deps, signal(t));
+  done.catch(() => {});
+  await squid.until(() => squid.announced.length > 0, "the announcement");
+  const run = squid.enqueue();
+  await squid.until(() => squid.record(run.id).finishes.length > 0, "the finish");
+
+  assert.ok(out.lines.some((l) => /needs its adapter installed first\. Run: npx github:SolarifyDev\/squid-agent-plugins install fake/.test(l)));
+  assert.match(squid.record(run.id).finishes[0].error.message, /Run `npx github:SolarifyDev\/squid-agent-plugins install fake` on that computer/);
 });

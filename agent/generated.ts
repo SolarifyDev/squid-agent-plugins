@@ -179,8 +179,12 @@ export const harnessSources: unknown[] = [
     },
     "permissions": {
       "nameFields": [
-        "_meta.claudeCode.toolName"
-      ]
+        "name"
+      ],
+      "titleFormats": [
+        "{server}: {tool}"
+      ],
+      "normalizeServer": true
     },
     "mcp": "stdio",
     "checked": {
@@ -267,7 +271,15 @@ export const harnessSources: unknown[] = [
     "checked": {
       "status": "docs"
     },
-    "registryId": "codex-acp"
+    "registryId": "codex-acp",
+    "permissions": {
+      "mcpTool": {
+        "serverField": "rawInput.server",
+        "toolField": "rawInput.tool"
+      },
+      "requestFlag": "_meta.is_mcp_tool_approval",
+      "normalizeServer": true
+    }
   },
   {
     "id": "cursor",
@@ -407,7 +419,13 @@ export const harnessSources: unknown[] = [
     "checked": {
       "status": "docs"
     },
-    "registryId": "gemini"
+    "registryId": "gemini",
+    "permissions": {
+      "mcpTool": {
+        "serverField": "_meta.gemini-cli.mcp.server_name",
+        "toolField": "_meta.gemini-cli.mcp.tool_name"
+      }
+    }
   },
   {
     "id": "github-copilot-cli",

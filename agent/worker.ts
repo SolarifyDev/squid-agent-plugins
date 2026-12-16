@@ -170,7 +170,7 @@ export class RunWorker {
     const detected = await this.deps.detect(descriptor);
     if (detected.needsSignIn) throw new RunRejected("HarnessNotSignedIn", signInSentence(descriptor));
     if (detected.action === "check") throw new RunRejected("HarnessUnavailable", `${descriptor.displayName} has not passed the safety check yet. Run \`${runCommand} check ${descriptor.id}\` on that computer`);
-    if (detected.action === "install-adapter") throw new RunRejected("HarnessUnavailable", `${descriptor.displayName} needs its adapter installed. Run \`${runCommand} check ${descriptor.id}\` on that computer`);
+    if (detected.action === "install-adapter") throw new RunRejected("HarnessUnavailable", `${descriptor.displayName} needs its adapter installed. Run \`${runCommand} install ${descriptor.id}\` on that computer`);
     if (!detected.ready || !detected.executable) throw new RunRejected("HarnessUnavailable", detected.problem ?? `${descriptor.displayName} is not ready`);
 
     return { descriptor, detected, executable: detected.executable };

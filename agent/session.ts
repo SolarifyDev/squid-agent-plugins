@@ -70,6 +70,8 @@ export class LiveSession {
   readonly workdir: string;
   readonly serverName = newServerName();
   tripped: TripwireError | undefined;
+  // How many permission requests of the last turn were refused (a tool of its own that it tried and was not allowed to use).
+  lastRefused = 0;
   private readonly home: string;
   sessionId = "";
   model: string | null = null;
@@ -246,6 +248,7 @@ export class LiveSession {
     } catch (error) {
       throw this.tripped ?? error;
     } finally {
+      this.lastRefused = this.turn?.refused ?? 0;
       this.turn = undefined;
     }
   }

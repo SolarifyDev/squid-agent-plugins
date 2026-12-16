@@ -2,7 +2,7 @@
 // squid-agent: lets a person's own AI harness answer in Squid. See `squid-agent --help`.
 
 import { UsageError } from "../bridge/forwarding.ts";
-import { withOwnDescriptors, parseCli, connectCommand, statusCommand, disconnectCommand, signInCommand, checkCommand, defaultDataDir, defaultDeps, usage } from "./cli.ts";
+import { withOwnDescriptors, parseCli, connectCommand, statusCommand, disconnectCommand, signInCommand, checkCommand, installCommand, defaultDataDir, defaultDeps, usage } from "./cli.ts";
 import { buildCatalogue } from "./catalogue.ts";
 import { harnessSources, listedSources, runnerVersion } from "./generated.ts";
 import { runProxy } from "./proxy.ts";
@@ -47,6 +47,7 @@ async function run(argv: string[]): Promise<number> {
   if (args.command === "disconnect") return disconnectCommand(args, deps);
   if (args.command === "sign-in") return signInCommand(args, deps);
   if (args.command === "check") return checkCommand(args, deps);
+  if (args.command === "install") return installCommand(args, deps);
 
   return connectCommand(args, deps, stopSignal(out));
 }
