@@ -73,7 +73,7 @@ for (const flag of ["--dangerously-skip-permissions", "--yolo", "--auto-approve"
 
 test("no shipped descriptor carries a flag that skips permission requests", () => {
   for (const source of sources) {
-    const all = [...source.acp.args, ...source.isolation.args].join(" ");
+    const all = [...source.acp.args, ...(source.isolation.args ?? []), ...(source.localTools?.args ?? [])].join(" ");
     assert.doesNotMatch(all, /skip|yolo|dangerous|auto-?approve|bypass|allow-?all/i, source.id);
   }
 });
@@ -99,7 +99,7 @@ test("the catalogue looks a harness up by id only, and an unknown id is not foun
   const catalogue = buildCatalogue(sources);
 
   assert.equal(catalogue.get("antigravity")?.displayName, "Antigravity");
-  for (const id of ["bash", "sh", "../../bin/sh", "/bin/sh", "claude-code", "", "constructor", "__proto__", "toString"]) assert.equal(catalogue.get(id), undefined, id);
+  for (const id of ["bash", "sh", "../../bin/sh", "/bin/sh", "no-such-tool", "", "constructor", "__proto__", "toString"]) assert.equal(catalogue.get(id), undefined, id);
 });
 
 test("the system prompt goes where the descriptor says in session/new's _meta", () => {

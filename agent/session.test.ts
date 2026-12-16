@@ -410,7 +410,7 @@ test("the nudge counts only once per turn but a new turn can be nudged again", a
 // ── Turns: result, usage, cancel, crash ──────────────────────────────
 
 test("a turn reports text in order, the stop reason and the usage", async (t) => {
-  const { sessions, request } = await rig(t, { turns: [{ steps: [{ text: "a" }, { thought: "secret thinking" }, { text: "b" }, { tool: { id: "t1" } }, { usage: { inputTokens: 100, outputTokens: 25 } }] }] });
+  const { sessions, request } = await rig(t, { turns: [{ steps: [{ text: "a" }, { thought: "secret thinking" }, { text: "b" }, { tool: { id: "t1", kind: "think" } }, { usage: { inputTokens: 100, outputTokens: 25 } }] }] });
   const { live } = await sessions.open(request());
   const text: string[] = [];
 

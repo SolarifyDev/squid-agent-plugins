@@ -1,0 +1,185 @@
+// Every shipped descriptor (known and listed) and every own descriptor goes through the same rules: isolated, local tools off or acknowledged,
+// no flag that skips permission requests, pinned adapters, nothing downloaded without asking. A descriptor never weakens a rule.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildCatalogue, parseDescriptor, descriptorHash, type Descriptor } from "./catalogue.ts";
+import { withOwnDescriptors } from "./cli.ts";
+import { harnessSources, listedSources } from "./generated.ts";
+import { listedSources as generateListed } from "../scripts/bundle-agent.ts";
+import { tempDir } from "./testing/harness-fixture.ts";
+import { makeRig } from "./testing/runner-rig.ts";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const files = readdirSync(join(root, "harnesses")).filter((f) => f.endsWith(".json")).sort();
+const known = files.map((f) => ({ file: f, raw: JSON.parse(readFileSync(join(root, "harnesses", f), "utf8")) }));
+const descriptors = known.map(({ raw }) => parseDescriptor(raw, "known"));
+const listed = listedSources.map((raw) => parseDescriptor(raw, "listed"));
+const everything: Descriptor[] = [...descriptors, ...listed];
+const skipping = /skip|yolo|dangerous|auto-?approve|bypass|allow-?all|no-?confirm|trust-?all/i;
+
+// The twenty tools the owner asked for, by registry id where it differs.
+const wanted = ["claude-code", "codex", "gemini-cli", "github-copilot-cli", "cursor", "opencode", "goose", "qwen-code", "kimi-code", "cline", "kiro", "auggie", "factory-droid", "amp", "grok-build", "mistral-vibe", "junie", "qoder", "kilo", "devin"];
+
+test("every tool that was asked for has a known descriptor, and Antigravity keeps its own", () => {
+  for (const id of [...wanted, "antigravity"]) assert.ok(descriptors.some((d) => d.id === id), id);
+});
+
+for (const d of everything) {
+  test(`${d.kind} ${d.id}: isolated, local tools off or acknowledged, no permission-skipping flag, nothing unpinned`, () => {
+    const all = [...d.acp.args, ...d.isolation.args, ...d.localTools.args, ...(d.signIn?.args ?? [])];
+    const env = { ...d.isolation.env, ...d.localTools.env };
+
+    assert.ok(d.isolation.privateHome || d.isolation.args.length > 0 || Object.keys(d.isolation.env).length > 0, "not isolated");
+    assert.ok(d.localTools.args.length > 0 || Object.keys(d.localTools.env).length > 0 || d.localTools.files.length > 0 || d.localTools.meta !== undefined || d.localTools.unswitchable, "local tools neither switched off nor acknowledged");
+    for (const arg of all.filter((a) => a.startsWith("-"))) assert.doesNotMatch(arg, skipping, arg);
+    for (const [name, value] of Object.entries(env)) assert.doesNotMatch(`${name}=${value}`.replace(/permission/gi, ""), /YOLO|SKIP_PERM|BYPASS/i);
+    assert.notEqual(d.acp.command, "npx");
+    assert.notEqual(d.detect.command, "npx");
+    assert.doesNotMatch(JSON.stringify(d.source), /@latest|"npx"/);
+    if (d.adapter) assert.match(d.adapter.version, /^\d+\.\d+\.\d+$/);
+  });
+}
+
+for (const d of descriptors) {
+  test(`known ${d.id}: says how it was checked, and a live note names the version it was run with`, () => {
+    assert.ok(d.checked);
+    if (d.checked.status === "live") assert.match(d.checked.version ?? "", /\d/);
+  });
+}
+
+test("the four tools installed on the owner's computer switch their local tools off with a concrete setting, not only by refusing permission", () => {
+  for (const id of ["claude-code", "codex", "gemini-cli", "github-copilot-cli"]) {
+    const d = descriptors.find((x) => x.id === id) as Descriptor;
+
+    assert.equal(d.localTools.unswitchable, undefined, id);
+    assert.ok(d.isolation.privateHome, `${id} must also point HOME at its own directory`);
+  }
+});
+
+test("Claude Code: no built-in tool, no setting source, its own config directory, the tool the person installed, an adapter that is pinned", () => {
+  const d = descriptors.find((x) => x.id === "claude-code") as Descriptor;
+
+  assert.equal((d.localTools.meta as any).disableBuiltInTools, true);
+  assert.deepEqual((d.localTools.meta as any).claudeCode.options.settingSources, []);
+  assert.equal(d.isolation.env.CLAUDE_CONFIG_DIR, "{harnessHome}/claude");
+  assert.equal(d.isolation.env.CLAUDE_CODE_EXECUTABLE, "{toolPath}");
+  assert.deepEqual(d.permissions.nameFields, ["_meta.claudeCode.toolName"]);
+  assert.equal(d.adapter?.package, "@agentclientprotocol/claude-agent-acp");
+  assert.equal(d.adapter?.version, "0.118.0");
+});
+
+test("Codex: shell, command execution, web search, apps, browser, hooks and plugins are off in its private config, and it drives the installed codex", () => {
+  const d = descriptors.find((x) => x.id === "codex") as Descriptor;
+  const config = d.localTools.files.find((f) => f.path === "codex/config.toml")?.content ?? "";
+
+  for (const key of ["shell_tool = false", "unified_exec = false", 'web_search = "disabled"', "apps = false", "browser_use = false", "computer_use = false", "hooks = false", "plugins = false", "project_doc_max_bytes = 0"]) assert.ok(config.includes(key), key);
+  assert.equal(d.isolation.env.CODEX_HOME, "{harnessHome}/codex");
+  assert.equal(d.isolation.env.CODEX_PATH, "{toolPath}");
+  assert.equal(d.adapter?.package, "@agentclientprotocol/codex-acp");
+});
+
+test("Gemini CLI and Copilot: no extensions, no custom instructions, no builtin MCP servers, their own home", () => {
+  const gemini = descriptors.find((x) => x.id === "gemini-cli") as Descriptor;
+  const copilot = descriptors.find((x) => x.id === "github-copilot-cli") as Descriptor;
+
+  assert.deepEqual(gemini.acp.args.slice(0, 3), ["--acp", "--extensions", "none"]);
+  assert.equal(gemini.isolation.env.GEMINI_CLI_HOME, "{harnessHome}/gemini");
+  for (const flag of ["--disable-builtin-mcps", "--no-custom-instructions"]) assert.ok(copilot.localTools.args.includes(flag), flag);
+  assert.ok(copilot.localTools.args.some((a) => a.startsWith("--available-tools")));
+  assert.equal(copilot.isolation.env.COPILOT_HOME, "{harnessHome}/copilot");
+});
+
+test("an instructions file in the person's home (CLAUDE.md, AGENTS.md, GEMINI.md) cannot load: the home is the harness's own", () => {
+  for (const id of ["claude-code", "codex", "gemini-cli", "github-copilot-cli"]) assert.equal((descriptors.find((x) => x.id === id) as Descriptor).isolation.privateHome, true, id);
+});
+
+// ── Listed ───────────────────────────────────────────────────────────
+
+test("the listed agents are exactly what the script generates from the pinned registry copy, and no known tool is listed twice", () => {
+  assert.deepEqual(listedSources, generateListed(harnessSources as any[]));
+
+  const ids = new Set(descriptors.flatMap((d) => [d.id, (d.source as any).registryId]));
+  const commands = new Set(descriptors.map((d) => d.detect.command));
+  for (const d of listed) {
+    assert.equal(ids.has(d.id), false, d.id);
+    assert.equal(commands.has(d.detect.command), false, `${d.id} starts like a known tool`);
+  }
+});
+
+test("a listed agent only says how to find and start it, with the generic safety defaults", () => {
+  assert.ok(listed.length >= 15);
+  for (const d of listed) {
+    assert.equal(d.isolation.privateHome, true);
+    assert.equal(d.adapter, undefined);
+    assert.equal(d.signIn, undefined);
+    assert.deepEqual(d.localTools.args, []);
+  }
+});
+
+test("a listed agent that is not installed is not reported to Squid; one that is installed is", async (t) => {
+  const installed = { id: "listed-here", displayName: "Listed Here", detect: { command: "node", versionArgs: ["-e", "console.log('2.3.4')"] }, acp: { command: "node", args: [] }, isolation: { privateHome: true }, localTools: { unswitchable: "listed" } };
+  const missing = { id: "listed-missing", displayName: "Listed Missing", detect: { command: "no-such-listed-agent", versionArgs: [] }, acp: { command: "no-such-listed-agent", args: [] }, isolation: { privateHome: true }, localTools: { unswitchable: "listed" } };
+  const { squid, launch } = await makeRig(t, { turns: [] });
+  const runner = await launch({ deps: { catalogue: buildCatalogue([installed, missing], "listed"), probe: async () => ({ ok: true }) } });
+
+  await squid.until(() => runner.out.lines.some((l) => /Waiting for questions/.test(l)), "the banner");
+
+  assert.deepEqual(squid.announced[0].harnesses.map((h: any) => h.id), ["listed-here"]);
+  assert.ok(!runner.out.lines.some((l) => /Listed Missing/.test(l)));
+});
+
+// ── Own descriptors ──────────────────────────────────────────────────
+
+function ownFolder(files: Record<string, unknown>): string {
+  const dir = tempDir();
+  mkdirSync(join(dir, "harnesses"), { recursive: true });
+  for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, "harnesses", name), typeof content === "string" ? content : JSON.stringify(content));
+  return dir;
+}
+
+const own = (id: string, over: Record<string, unknown> = {}) => ({ id, displayName: id, detect: { command: "node", versionArgs: ["--version"] }, acp: { command: "node", args: [] }, isolation: { privateHome: true }, localTools: { unswitchable: "own" }, ...over });
+
+test("a person's own descriptor in their data folder joins the catalogue as `own`, through the same parser", () => {
+  const warnings: string[] = [];
+  const catalogue = withOwnDescriptors(buildCatalogue(harnessSources as any[]), ownFolder({ "mine.json": own("my-tool") }), (w) => warnings.push(w));
+
+  assert.equal(catalogue.get("my-tool")?.kind, "own");
+  assert.deepEqual(warnings, []);
+});
+
+test("an own descriptor cannot weaken a rule: no isolation, a permission-skipping flag, an unknown placeholder or an unpinned adapter is left out", () => {
+  const warnings: string[] = [];
+  const catalogue = withOwnDescriptors(buildCatalogue(harnessSources as any[]), ownFolder({
+    "a.json": own("no-isolation", { isolation: {} }),
+    "b.json": own("skipper", { acp: { command: "node", args: ["--dangerously-skip-permissions"] } }),
+    "c.json": own("placeholder", { isolation: { privateHome: true, env: { X: "{secret}" } } }),
+    "d.json": own("range", { adapter: { package: "x", version: "^1.0.0", integrity: "sha512-AAAA", bin: "i.js" } }),
+    "e.json": "{ not json",
+    "f.json": own("claude-code")
+  }), (w) => warnings.push(w));
+
+  for (const id of ["no-isolation", "skipper", "placeholder", "range"]) assert.equal(catalogue.get(id), undefined, id);
+  assert.equal(catalogue.get("claude-code")?.kind, "known", "an own file cannot take the place of a known tool");
+  assert.equal(warnings.length, 6);
+});
+
+test("a run can only name a harness of the local catalogue: the server cannot add an own descriptor", async (t) => {
+  const { squid, launch, finished } = await makeRig(t, { turns: [] });
+  await launch();
+  const run = squid.enqueue({ harness: "my-tool" });
+
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].error.kind, "HarnessUnavailable");
+});
+
+test("a descriptor hash changes with any change of the descriptor, so a changed file needs a new check", () => {
+  const a = parseDescriptor(own("h1"), "own");
+  const b = parseDescriptor(own("h1", { localTools: { unswitchable: "changed" } }), "own");
+
+  assert.notEqual(descriptorHash(a), descriptorHash(b));
+  assert.equal(descriptorHash(a), descriptorHash(parseDescriptor(own("h1"), "own")));
+});
