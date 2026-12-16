@@ -48,7 +48,9 @@ export class TokenChannel {
       tools: entry.tools,
       setCredentials: (credentials) => {
         entry.current = credentials;
-        entry.socket?.write(`${JSON.stringify({ credentials })}\n`);
+        const socket = entry.socket;
+        // A proxy that has already gone is not an error: its credentials are simply not needed any more.
+        if (socket && socket.writable && !socket.destroyed) socket.write(`${JSON.stringify({ credentials })}\n`, () => {});
       },
       close: () => {
         this.links.delete(nonce);

@@ -54,6 +54,9 @@ export class AcpClient {
       this.stderr = (this.stderr + chunk).slice(-stderrKeep);
     });
     this.child.stdin!.on("error", () => {});
+    // Killing the whole process group can reset these pipes; that is the end of the harness, not an error of ours.
+    this.child.stdout!.on("error", () => {});
+    this.child.stderr!.on("error", () => {});
   }
 
   get pid(): number | undefined {

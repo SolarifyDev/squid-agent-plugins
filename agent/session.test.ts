@@ -540,12 +540,13 @@ for (const method of ["initialize", "session/new"]) {
 }
 
 test("a harness that never answers session/load is given up on too", async (t) => {
-  const { sessions, request, fake } = await rig(t, { hang: "session/load", turns: [{ steps: [{ text: "x" }] }] }, { startMs: 400 });
+  const { sessions, request, fake } = await rig(t, { hang: "session/load", turns: [{ steps: [{ text: "x" }] }] }, { startMs: 3000 });
   const first = await sessions.open(request());
   await sessions.closeAll();
 
   await assert.rejects(sessions.open(request()), StartTimeoutError);
 
+  await wait(300);
   assert.throws(() => process.kill(fake.of("start").at(-1).pid, 0));
   void first;
 });

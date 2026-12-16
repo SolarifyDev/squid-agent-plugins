@@ -1256,7 +1256,9 @@ class TokenChannel {
       tools: entry.tools,
       setCredentials: (credentials) => {
         entry.current = credentials;
-        entry.socket?.write(`${JSON.stringify({ credentials })}\n`);
+        const socket = entry.socket;
+        // A proxy that has already gone is not an error: its credentials are simply not needed any more.
+        if (socket && socket.writable && !socket.destroyed) socket.write(`${JSON.stringify({ credentials })}\n`, () => {});
       },
       close: () => {
         this.links.delete(nonce);
@@ -1382,6 +1384,9 @@ class AcpClient {
       this.stderr = (this.stderr + chunk).slice(-stderrKeep);
     });
     this.child.stdin .on("error", () => {});
+    // Killing the whole process group can reset these pipes; that is the end of the harness, not an error of ours.
+    this.child.stdout .on("error", () => {});
+    this.child.stderr .on("error", () => {});
   }
 
   get pid()                     {
@@ -2340,7 +2345,7 @@ function descendantsOf(pid        , all        )         {
 // The processes that are expected below a harness: our own proxy, and the tool itself (an adapter drives it, and a tool may start itself again as a worker).
 function unexpected(children        , toolPath        )           {
   const tool = (toolPath.split(/[\\/]/).pop() ?? toolPath).replace(/\.(exe|cmd|js)$/i, "");
-  const own = (command        ) => command.includes("mcp-proxy") || command.includes(toolPath) || (tool.length >= 4 && command.includes(tool)) || /(^|[\s/\\])ps(\s|$)/.test(command);
+  const own = (command        ) => command.includes("mcp-proxy") || command.includes(toolPath) || (tool.length >= 4 && command.includes(tool)) || /(^|[\s/\\])ps(\s|$)/.test(command) || /conhost(\.exe)?/i.test(command);
 
   return children.filter((p) => !own(p.command)).map((p) => (p.command.split(/\s+/)[0].split(/[\\/]/).pop()          ) || "?");
 }

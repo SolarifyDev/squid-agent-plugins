@@ -128,7 +128,7 @@ export function descendantsOf(pid: number, all: Proc[]): Proc[] {
 // The processes that are expected below a harness: our own proxy, and the tool itself (an adapter drives it, and a tool may start itself again as a worker).
 export function unexpected(children: Proc[], toolPath: string): string[] {
   const tool = (toolPath.split(/[\\/]/).pop() ?? toolPath).replace(/\.(exe|cmd|js)$/i, "");
-  const own = (command: string) => command.includes("mcp-proxy") || command.includes(toolPath) || (tool.length >= 4 && command.includes(tool)) || /(^|[\s/\\])ps(\s|$)/.test(command);
+  const own = (command: string) => command.includes("mcp-proxy") || command.includes(toolPath) || (tool.length >= 4 && command.includes(tool)) || /(^|[\s/\\])ps(\s|$)/.test(command) || /conhost(\.exe)?/i.test(command);
 
   return children.filter((p) => !own(p.command)).map((p) => (p.command.split(/\s+/)[0].split(/[\\/]/).pop() as string) || "?");
 }
