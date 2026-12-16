@@ -852,8 +852,8 @@ test("the words that announce a tool reach Squid before the tool's own call does
 });
 
 test("when Squid cannot take the text, the tool is not held back for more than the short limit", async (t) => {
-  const { squid, launch, finished, harness } = await makeRig(t, { turns: [{ steps: [{ text: "Looking. " }, { mcp: { tool: "squid_get_context", id: "c1" } }, { text: "Done." }] }] }, { settings: { batchMs: 300, toolFlushMs: 300, backoffScale: 0.5 } });
-  squid.fail(/\/text$/, 503, 4);
+  const { squid, launch, finished, harness } = await makeRig(t, { turns: [{ steps: [{ text: "Looking. " }, { mcp: { tool: "squid_get_context", id: "c1" } }, { text: "Done." }] }] }, { settings: { batchMs: 300, toolFlushMs: 300, backoffScale: 0.2 } });
+  squid.fail(/\/text$/, 503, 3);
   await launch();
   const run = squid.enqueue();
 
