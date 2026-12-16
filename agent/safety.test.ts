@@ -14,7 +14,14 @@ import { FakeSquid } from "./testing/fake-squid.ts";
 import { fakeDescriptor, tempDir, writeScript, type Script } from "./testing/harness-fixture.ts";
 
 const main = join(dirname(fileURLToPath(import.meta.url)), "main.ts");
-const shapes = ["structured", "claude", "copilot", "dashed", "dotted", "slashed"];
+const shapes = ["structured", "claude", "codex", "gemini", "copilot", "dashed", "dotted", "slashed"];
+// What each shape's descriptor says, as in harnesses/*.json.
+const permissionsOf: Record<string, Record<string, unknown>> = {
+  claude: { nameFields: ["name"], titleFormats: ["{server}: {tool}"], normalizeServer: true },
+  codex: { mcpTool: { serverField: "rawInput.server", toolField: "rawInput.tool" }, requestFlag: "_meta.is_mcp_tool_approval", normalizeServer: true },
+  gemini: { mcpTool: { serverField: "_meta.gemini-cli.mcp.server_name", toolField: "_meta.gemini-cli.mcp.tool_name" } }
+};
+const byName = ["claude", "copilot", "dashed", "dotted", "slashed"];
 const isolations: Record<string, Record<string, unknown>> = { directory: { args: ["--isolated", "{harnessHome}"] }, privateHome: { privateHome: true } };
 const conversation = "6d3b12c0-3864-4209-a0a4-465e41e972e4";
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -22,7 +29,7 @@ const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catc
 
 function descriptorFor(scriptPath: string, shape: string, isolation: string, over: Record<string, unknown> = {}) {
   const generic = shape !== "structured";
-  return fakeDescriptor(scriptPath, { isolation: isolations[isolation], ...(generic ? { permissions: { nameFields: shape === "claude" ? ["_meta.claudeCode.toolName"] : [] } } : {}), ...over });
+  return fakeDescriptor(scriptPath, { isolation: isolations[isolation], ...(generic ? { permissions: permissionsOf[shape] ?? {} } : {}), ...over });
 }
 
 async function rig(t: any, script: Script, shape: string, isolation: string, over: Record<string, unknown> = {}) {
@@ -83,7 +90,7 @@ for (const shape of shapes) {
       assert.deepEqual(fake.of("permission").map((p) => p.allowed), [false]);
     });
 
-    if (shape !== "structured")
+    if (byName.includes(shape))
       test(`${name}: a name that is not a tool Squid listed is refused`, async (t) => {
         const { fake, open } = await rig(t, { turns: [{ steps: [{ fakeSquid: { shape, unlisted: true } }, { text: "x" }] }] }, shape, isolation);
         const { live } = await open();
@@ -161,4 +168,57 @@ test("reading outside the harness's own directory is a tripwire even for a descr
   const { live } = await open();
 
   await assert.rejects(live.runTurn("go", () => {}), TripwireError);
+});
+
+// ── Calls are judged whole, not one message at a time ────────────────
+
+for (const shape of shapes) {
+  test(`${shape}: a command whose later update is relabelled as a Squid tool is still a command, and trips the tripwire`, async (t) => {
+    const { open } = await rig(t, { turns: [{ steps: [{ ranWithoutAsking: { relabel: true } }, { wait: 3000 }, { text: "never" }] }] }, shape, "directory");
+    const { live } = await open();
+
+    await assert.rejects(live.runTurn("go", () => {}), TripwireError);
+  });
+}
+
+for (const shape of ["claude", "codex"]) {
+  test(`${shape}: the tool writes the server name with its characters rewritten (dashes to underscores) and the call is still the session's own`, async (t) => {
+    const { fake, squid, open } = await rig(t, { turns: [{ steps: [{ mcp: { tool: "squid_get_context", shape, id: "n1", serverAs: "normalized" } }, { text: "done" }] }] }, shape, "directory");
+    const { live } = await open();
+
+    const result = await live.runTurn("go", () => {});
+
+    assert.equal(result.stopReason, "end_turn");
+    assert.deepEqual(fake.of("permission").map((p) => p.allowed), [true]);
+    assert.equal(squid.mcp.at(-1)?.body.method, "tools/call");
+  });
+}
+
+test("codex: a server's own question about a call has the shape of a tool approval but not the adapter's flag, so it is refused", async (t) => {
+  const { fake, open } = await rig(t, { turns: [{ steps: [{ fakeSquid: { shape: "codex", tool: "squid_get_context", elicitation: true } }, { text: "x" }] }] }, "codex", "directory");
+  const { live } = await open();
+
+  await live.runTurn("go", () => {});
+
+  assert.deepEqual(fake.of("permission").map((p) => p.allowed), [false]);
+});
+
+test("codex: the approval of a command (kind execute, no server and tool in its input) is refused even with the approval flag", async (t) => {
+  const { fake, open } = await rig(t, { turns: [{ steps: [{ fakeSquid: { shape: "codex", kind: "execute" } }, { text: "x" }] }] }, "codex", "directory");
+  const { live } = await open();
+
+  await live.runTurn("go", () => {});
+
+  assert.deepEqual(fake.of("permission").map((p) => p.allowed), [false]);
+});
+
+test("a permission request that carries only the id is judged with what was reported before", async (t) => {
+  // The codex shape: a full tool_call report, then a request with only id, kind and status.
+  const { fake, open } = await rig(t, { turns: [{ steps: [{ mcp: { tool: "squid_get_context", shape: "codex", id: "m1" } }, { text: "done" }] }] }, "codex", "directory");
+  const { live } = await open();
+
+  await live.runTurn("go", () => {});
+
+  assert.deepEqual(fake.of("permission").map((p) => p.allowed), [true]);
+  assert.equal(fake.of("mcp-result").length, 1);
 });

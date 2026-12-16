@@ -7,7 +7,8 @@ import { AcpClient, AcpError, AcpExitError } from "./acp.ts";
 import { systemPromptParams, type Catalogue, type Descriptor } from "./catalogue.ts";
 import { buildLaunch } from "./launch.ts";
 import { resolve as resolvePath, sep } from "node:path";
-import { decidePermission, isSquidTool, newServerName, type PermissionContext } from "./permissions.ts";
+import { newServerName, type PermissionContext } from "./permissions.ts";
+import { CallTracker } from "./calls.ts";
 import { assertGuid, createWorkdir, harnessHomeOf, removeWorkdir } from "./workdir.ts";
 import { AbortedError } from "./api.ts";
 import type { Credentials, Link, TokenChannel } from "./channel.ts";
@@ -52,11 +53,16 @@ export const nudgeText = "Only Squid's tools exist here: there are no files, she
 
 // ── A live session ───────────────────────────────────────────────────
 
+function permissionContextOf(descriptor: Descriptor, serverName: string, seen: Set<string>, tools: Set<string>): PermissionContext {
+  const p = descriptor.permissions;
+  return { shape: p.mcpTool, serverName, seen, tools, nameFields: p.nameFields, titleFormats: p.titleFormats, normalizeServer: p.normalizeServer, requestFlag: p.requestFlag };
+}
+
 function hasOutput(update: any): boolean {
   return (update.rawOutput !== undefined && update.rawOutput !== null && update.rawOutput !== "") || (Array.isArray(update.content) && update.content.length > 0);
 }
 
-type TurnState = { permissions: PermissionContext; refused: number; textChars: number; onText: (text: string) => void; beforeTool: () => Promise<void> };
+type TurnState = { permissions: PermissionContext; calls: CallTracker; refused: number; textChars: number; onText: (text: string) => void; beforeTool: () => Promise<void> };
 
 export class LiveSession {
   readonly conversationId: string;
@@ -133,7 +139,7 @@ export class LiveSession {
     const update = params.update;
     if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") this.tripwire(update);
     // A harness that calls a Squid tool without asking: the text before it goes out now, though the call itself cannot be held back.
-    if (update?.sessionUpdate === "tool_call" && this.turn && isSquidTool(update, this.turn.permissions)) void this.turn.beforeTool().catch(() => {});
+    if (update?.sessionUpdate === "tool_call" && this.turn && this.turn.calls.isSquid(this.turn.calls.take(update))) void this.turn.beforeTool().catch(() => {});
     if (update?.sessionUpdate !== "agent_message_chunk" || update.content?.type !== "text" || typeof update.content.text !== "string") return;
 
     this.turn?.onText(update.content.text);
@@ -141,16 +147,18 @@ export class LiveSession {
   }
 
   private permissionContext(): PermissionContext {
-    return { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: this.turn?.permissions.seen ?? new Set(), tools: this.link.tools, nameFields: this.descriptor.permissions.nameFields };
+    return permissionContextOf(this.descriptor, this.serverName, this.turn?.permissions.seen ?? new Set(), this.link.tools);
   }
 
   // A tool call that is not one of the run's Squid tools and still RUNS (output, or finished) was never allowed by us: the tool does not ask.
   // It is stopped at once. Harmless internal things (thinking, a mode change, and for a tool that reads its own tool definitions, reads inside its own directory) are a short explicit list.
-  private tripwire(update: any): void {
+  private tripwire(message: any): void {
     if (this.tripped || this.loading || !this.turn) return;
 
+    // Updates carry only what changed: the call is judged as a whole, merged with what was reported before.
+    const update = this.turn.calls.take(message);
     const ran = update.status === "completed" || (update.status === "in_progress" && hasOutput(update));
-    if (!ran || isSquidTool(update, this.permissionContext()) || this.harmless(update)) return;
+    if (!ran || this.turn.calls.isSquid(update) || this.harmless(update)) return;
 
     this.tripped = new TripwireError();
     this.acp.kill();
@@ -168,7 +176,8 @@ export class LiveSession {
     if (method !== "session/request_permission") throw new AcpError(-32601, "not supported");
 
     const turn = this.turn;
-    const decision = turn ? decidePermission(params, turn.permissions) : { allow: false, optionId: this.rejectOptionOf(params), reason: "no turn" };
+    // The request may carry only part of the call: it is judged merged with what was reported before.
+    const decision = turn ? turn.calls.decide(params) : { allow: false, optionId: this.rejectOptionOf(params), reason: "no turn" };
 
     if (!decision.allow) {
       if (turn) turn.refused++;
@@ -226,7 +235,8 @@ export class LiveSession {
   // ── A turn ─────────────────────────────────────────────────────────
 
   async runTurn(text: string, onText: (text: string) => void, beforeTool: () => Promise<void> = async () => {}): Promise<TurnResult> {
-    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set(), tools: this.link.tools, nameFields: this.descriptor.permissions.nameFields }, refused: 0, textChars: 0, onText, beforeTool };
+    const permissions = permissionContextOf(this.descriptor, this.serverName, new Set(), this.link.tools);
+    this.turn = { permissions, calls: new CallTracker(() => permissions), refused: 0, textChars: 0, onText, beforeTool };
     this.turnMark = this.acp.stderrMark;
 
     try {

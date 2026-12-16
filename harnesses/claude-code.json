@@ -45,8 +45,12 @@
   },
   "permissions": {
     "nameFields": [
-      "_meta.claudeCode.toolName"
-    ]
+      "name"
+    ],
+    "titleFormats": [
+      "{server}: {tool}"
+    ],
+    "normalizeServer": true
   },
   "mcp": "stdio",
   "checked": {

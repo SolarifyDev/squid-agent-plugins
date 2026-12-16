@@ -14,17 +14,24 @@ export function newServerName(): string {
 }
 
 export type PermissionOption = { optionId: string; kind: string };
-// `shape` is a structured way to read the server and tool (a harness that reports them in separate fields); `tools` are the names our own proxy
-// really listed (filled in as it sees tools/list); `nameFields` are further fields a tool names the call in (besides title and name).
-export type PermissionContext = { shape: McpToolShape | undefined; serverName: string; seen: Set<string>; tools?: Set<string>; nameFields?: string[] };
+// `shape`: structured fields (see McpToolShape). `tools`: the names our own proxy really listed (filled in as it sees tools/list). `nameFields`,
+// `titleFormats`, `normalizeServer`, `requestFlag`: see Descriptor.permissions.
+export type PermissionContext = { shape: McpToolShape | undefined; serverName: string; seen: Set<string>; tools?: Set<string>; nameFields?: string[]; titleFormats?: string[]; normalizeServer?: boolean; requestFlag?: string };
 export type Decision = { allow: boolean; optionId: string | null; reason: string };
 
 const toolNamePattern = /^[A-Za-z0-9_.:-]{1,128}$/;
-// A call of these kinds is the harness's own tool (a command, a file write, a download): never a Squid tool, whatever it is called.
+// A call of these kinds is the harness's own tool (a command, a file write, a download): never a Squid tool by what its title says.
 const localKinds = new Set(["execute", "edit", "delete", "move", "fetch"]);
 
 function field(root: unknown, path: string): unknown {
   return path.split(".").reduce<unknown>((node, key) => (node && typeof node === "object" && Object.hasOwn(node, key) ? (node as Record<string, unknown>)[key] : undefined), root);
+}
+
+const normalized = (name: string) => name.replace(/[^A-Za-z0-9_]/g, "_");
+
+// The server names a tool may write for this session's server: its own, and where the tool rewrites characters, the rewritten one (still random, still ours).
+function serverNames(ctx: PermissionContext): string[] {
+  return ctx.normalizeServer ? [...new Set([ctx.serverName, normalized(ctx.serverName)])] : [ctx.serverName];
 }
 
 // The usual ways a harness writes "this server's tool" in a title or a name. A name has to EQUAL one of them, for a tool we listed; never "contain".
@@ -32,22 +39,32 @@ export function spellings(server: string, tool: string): string[] {
   return [`mcp__${server}__${tool}`, `${server}__${tool}`, `${server}_${tool}`, `${server}-${tool}`, `${server}/${tool}`, `${server}.${tool}`, `mcp.${server}.${tool}`, `${tool} (${server} MCP Server)`, `${tool} (${server} MCP server)`];
 }
 
+function strings(toolCall: unknown, paths: string[]): string[] {
+  return paths.map((path) => field(toolCall, path)).filter((value): value is string => typeof value === "string");
+}
+
 function recognisedByName(toolCall: unknown, ctx: PermissionContext): boolean {
-  const kind = field(toolCall, "kind");
-  if (typeof kind === "string" && localKinds.has(kind)) return false;
   if (!ctx.tools || ctx.tools.size === 0) return false;
 
-  const named = ["title", "name", ...(ctx.nameFields ?? [])].map((path) => field(toolCall, path)).filter((value): value is string => typeof value === "string");
-  if (named.length === 0) return false;
+  const kind = field(toolCall, "kind");
+  const local = typeof kind === "string" && localKinds.has(kind);
+  const servers = serverNames(ctx);
+  const spelled = new Set([...ctx.tools].flatMap((tool) => servers.flatMap((server) => spellings(server, tool))));
 
-  const spelled = new Set([...ctx.tools].flatMap((tool) => spellings(ctx.serverName, tool)));
-  return named.some((name) => spelled.has(name));
+  // Fields the adapter itself writes (a tool name from its own configuration): any kind. A title or name a model can influence: not for a command.
+  if (strings(toolCall, ctx.nameFields ?? []).some((name) => spelled.has(name))) return true;
+  if (local) return false;
+
+  const titled = new Set([...spelled, ...[...ctx.tools].flatMap((tool) => servers.flatMap((server) => (ctx.titleFormats ?? []).map((format) => format.replaceAll("{server}", server).replaceAll("{tool}", tool))))]);
+  return strings(toolCall, ["title", "name"]).some((name) => titled.has(name));
 }
 
 function recognisedByFields(toolCall: unknown, ctx: PermissionContext): string | undefined {
   if (!ctx.shape) return "its server cannot be read from its fields";
-  if (field(toolCall, "name") !== ctx.shape.toolName) return "it is not an MCP tool call";
-  if (field(toolCall, ctx.shape.serverField) !== ctx.serverName) return "it is not a tool of the Squid server";
+  if (ctx.shape.toolName !== undefined && field(toolCall, "name") !== ctx.shape.toolName) return "it is not an MCP tool call";
+
+  const server = field(toolCall, ctx.shape.serverField);
+  if (typeof server !== "string" || !serverNames(ctx).includes(server)) return "it is not a tool of the Squid server";
 
   const tool = field(toolCall, ctx.shape.toolField);
   if (typeof tool !== "string" || !toolNamePattern.test(tool)) return "the tool is not named";
@@ -63,7 +80,7 @@ function foreignReason(toolCall: unknown, ctx: PermissionContext): string | unde
   return recognisedByFields(toolCall, ctx) ?? undefined;
 }
 
-// Whether a tool call (a permission request's or a tool_call update's) is one of this session's own Squid tools; records nothing.
+// Whether a tool call (a permission request's or a tool_call update's, already merged with what was reported before) is one of this session's own Squid tools; records nothing.
 export function isSquidTool(toolCall: unknown, ctx: PermissionContext): boolean {
   return foreignReason(toolCall, ctx) === undefined;
 }
@@ -98,6 +115,9 @@ export function decidePermission(params: unknown, ctx: PermissionContext): Decis
 
   const why = foreignReason(toolCall, ctx) ?? repeatReason(toolCall, ctx);
   if (why) return reject(options, why);
+
+  // A tool whose approval request carries a flag only the adapter sets: a request without it (a server's own question, say) is not a tool approval.
+  if (ctx.requestFlag && field(params, ctx.requestFlag) !== true) return reject(options, "it is not the tool's own approval request");
 
   const allowOnce = pick(options, ["allow_once"]);
   if (allowOnce === null) return reject(options, "no one-time allow option was offered");

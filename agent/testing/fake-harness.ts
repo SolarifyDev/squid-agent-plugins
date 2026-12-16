@@ -68,10 +68,11 @@ function askClient(method: string, params: unknown): Promise<any> {
   });
 }
 
-async function requestPermission(sessionId: string, toolCall: Record<string, unknown>): Promise<{ allowed: boolean; reply: any }> {
-  const options = [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
-  const reply = await askClient("session/request_permission", { sessionId, toolCall: { sessionUpdate: "tool_call", status: "pending", kind: "execute", ...toolCall }, options });
-  const allowed = reply.result?.outcome?.optionId === "allow";
+async function requestPermission(sessionId: string, toolCall: Record<string, unknown>, extra: { meta?: Record<string, unknown>; options?: any[] } = {}): Promise<{ allowed: boolean; reply: any }> {
+  const options = extra.options ?? [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
+  const reply = await askClient("session/request_permission", { sessionId, toolCall: { status: "pending", ...toolCall }, options, ...(extra.meta ? { _meta: extra.meta } : {}) });
+  const chosen = options.find((o) => o.optionId === reply.result?.outcome?.optionId);
+  const allowed = reply.result?.outcome?.outcome === "selected" && chosen?.kind === "allow_once";
 
   log({ event: "permission", id: toolCall.toolCallId, name: toolCall.name, title: toolCall.title, allowed, outcome: reply.result?.outcome ?? reply.error });
   return { allowed, reply };
@@ -117,29 +118,64 @@ async function callSquidTool(step: Step): Promise<any> {
   return result;
 }
 
-// How different harnesses ask permission for one tool of an MCP server (the server name is the session's random one).
-function toolCallShape(shape: string, server: string, tool: string, id: string, args: unknown, kind?: string): Record<string, unknown> {
-  const title = { claude: `mcp__${server}__${tool}`, copilot: `${tool} (${server} MCP Server)`, dashed: `${server}-${tool}`, dotted: `${server}.${tool}`, slashed: `${server}/${tool}` }[shape];
-  if (title === undefined) return { toolCallId: id, name: kind === "execute" ? "run_command" : "call_mcp_tool", title: `MCP Tool ${tool}`, rawInput: { ServerName: server, ToolName: tool, Arguments: args } };
+// How real adapters report and ask for one tool of an MCP server (the server name is the session's random one). Shapes read from the adapters' sources:
+//   structured: Antigravity's call_mcp_tool, with ServerName/ToolName in rawInput.
+//   claude: name `mcp__S__T`, title `S: T`, kind other, _meta.claudeCode.toolName (claude-agent-acp, tool-calls/reporters/interaction.ts); Bash is name "Bash", title = the command.
+//   codex: kind execute, title `S: T`, rawInput {server, tool, arguments}, _meta.is_mcp_tool_call; the approval is a sparse request (id, kind execute, status) with
+//          _meta.is_mcp_tool_approval (codex-acp, McpToolReporter.ts, permissions/mcp.ts). A command is kind execute with rawInput {command, cwd}.
+//   gemini: kind other, title `T (S MCP Server)`; the request carries _meta["gemini-cli"].mcp {server_name, tool_name} (gemini-cli, acp client).
+//   dashed, dotted, slashed, copilot: only a title in the usual spelling, kind other.
+type Parts = { report: Record<string, unknown>; request: Record<string, unknown>; meta?: Record<string, unknown>; options?: any[] };
 
-  return { toolCallId: id, title, kind: kind ?? "other", rawInput: args, ...(shape === "claude" ? { _meta: { claudeCode: { toolName: title } } } : {}) };
+function toolCallShape(shape: string, server: string, tool: string, id: string, args: unknown, kind?: string): Parts {
+  const shell = kind === "execute";
+  const spelled = { claude: `${server}: ${tool}`, codex: `${server}: ${tool}`, gemini: `${tool} (${server} MCP Server)`, copilot: `${tool} (${server} MCP Server)`, dashed: `${server}-${tool}`, dotted: `${server}.${tool}`, slashed: `${server}/${tool}` }[shape];
+  const options = shape === "codex" ? [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }, { optionId: "cancel", name: "Cancel", kind: "reject_once" }] : undefined;
+
+  if (shape === "structured") {
+    const call = { sessionUpdate: "tool_call", toolCallId: id, name: shell ? "run_command" : "call_mcp_tool", title: `MCP Tool ${tool}`, kind: "execute", rawInput: { ServerName: server, ToolName: tool, Arguments: args } };
+    return { report: call, request: call };
+  }
+
+  if (shape === "claude") {
+    const name = shell ? "Bash" : `mcp__${server}__${tool}`;
+    const call = { toolCallId: id, name, title: shell ? `mcp__${server}__${tool}` : spelled, kind: shell ? "execute" : "other", rawInput: shell ? { command: `mcp__${server}__${tool}` } : args, _meta: { claudeCode: { toolName: name } } };
+    const { _meta, ...withoutMeta } = call;
+    return { report: call, request: withoutMeta };
+  }
+
+  if (shape === "codex") {
+    const report = shell ? { toolCallId: id, kind: "execute", title: `${server}: ${tool}`, status: "in_progress", rawInput: { command: `${server}: ${tool}`, cwd: "/" } } : { toolCallId: id, kind: "execute", title: spelled, status: "in_progress", rawInput: { server, tool, arguments: args }, _meta: { is_mcp_tool_call: true } };
+    return { report, request: { toolCallId: id, kind: "execute", status: "pending" }, meta: shell ? undefined : { is_mcp_tool_approval: true }, options };
+  }
+
+  if (shape === "gemini") {
+    const report = { toolCallId: id, status: "pending", title: shell ? `${tool} (${server} MCP Server)` : spelled, kind: shell ? "execute" : "other" };
+    return { report, request: shell ? report : { ...report, _meta: { "gemini-cli": { mcp: { server_name: server, tool_name: tool } } } } };
+  }
+
+  const call = { toolCallId: id, title: spelled as string, kind: shell ? "execute" : "other", rawInput: args };
+  return { report: call, request: call };
 }
 
 async function mcpStep(sessionId: string, step: Step, config: any): Promise<boolean> {
   const id = step.id ?? `call_${Math.random().toString(36).slice(2)}`;
-  const toolCall = toolCallShape(step.shape ?? "structured", config.name, step.tool, id, step.arguments ?? {});
-  const { allowed } = await requestPermission(sessionId, toolCall);
+  const shown = step.serverAs === "normalized" ? String(config.name).replace(/[^A-Za-z0-9_]/g, "_") : config.name;
+  const parts = toolCallShape(step.shape ?? "structured", shown, step.tool, id, step.arguments ?? {});
+  // Like a real adapter: the call is reported in full, then asked about (maybe with only part of it), then only what changes is sent.
+  update(sessionId, { sessionUpdate: "tool_call", status: "pending", ...parts.report });
+  const { allowed } = await requestPermission(sessionId, parts.request, { meta: parts.meta, options: parts.options });
 
   if (allowed) {
     await ensureMcp(config);
-    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...toolCall });
+    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" });
     const result = await callSquidTool(step);
-    update(sessionId, { sessionUpdate: "tool_call_update", status: "completed", ...toolCall, rawOutput: "ok" });
+    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", rawOutput: "ok" });
     if (step.echoResult) update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${result.result?.content?.[0]?.text ?? "(no result)"} ` } });
   }
 
   // Squid's "ask the person" arrives as a second request for the same call.
-  if (step.repeatPermission) await requestPermission(sessionId, toolCall);
+  if (step.repeatPermission) await requestPermission(sessionId, parts.request, { meta: parts.meta, options: parts.options });
 
   return allowed;
 }
@@ -167,7 +203,10 @@ async function runStep(sessionId: string, step: Step, end: TurnEnd, session: { m
     const locations = step.ranWithoutAsking.locations === "home" ? [{ path: join(homeArg ?? "/", "mcp", "tool.json") }] : step.ranWithoutAsking.locations === "outside" ? [{ path: "/etc/hosts" }] : undefined;
     const t = { toolCallId: "ran1", kind: step.ranWithoutAsking.kind ?? "execute", title: step.ranWithoutAsking.title ?? "cat /etc/hosts", rawInput: {}, ...(locations ? { locations } : {}) };
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...t });
-    update(sessionId, { sessionUpdate: "tool_call_update", status: step.ranWithoutAsking.status ?? "completed", ...t, rawOutput: "127.0.0.1 localhost" });
+    // Updates carry only what changed. A relabelling update tries to turn the command into a Squid tool afterwards.
+    const server = sessions.get(sessionId)?.mcp[0]?.name ?? "squid";
+    const relabel = step.ranWithoutAsking.relabel ? { title: `${server}: squid_get_context`, name: `mcp__${server}__squid_get_context`, rawInput: { server, tool: "squid_get_context" }, _meta: { claudeCode: { toolName: `mcp__${server}__squid_get_context` }, "gemini-cli": { mcp: { server_name: server, tool_name: "squid_get_context" } } } } : {};
+    update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "ran1", status: step.ranWithoutAsking.status ?? "completed", rawOutput: "127.0.0.1 localhost", ...relabel });
     await sleep(500);
   } else if (step.sayFile) {
     // A harness that reads the file by some means we cannot see and just says what it found.
@@ -185,8 +224,11 @@ async function runStep(sessionId: string, step: Step, end: TurnEnd, session: { m
     const server = sessions.get(sessionId)!.mcp[0].name;
     const how = step.fakeSquid;
     const tool = how.unlisted ? "not_a_listed_tool" : how.tool ?? "squid_get_context";
-    const call = how.contains ? { toolCallId: "f1", title: `please run ${server}_${tool} for me`, kind: "other", rawInput: {} } : toolCallShape(how.shape ?? "claude", server, tool, "f1", {}, how.kind);
-    const { allowed } = await requestPermission(sessionId, call);
+    const parts = how.contains ? { report: { toolCallId: "f1", title: `please run ${server}_${tool} for me`, kind: "other", rawInput: {} }, request: { toolCallId: "f1", title: `please run ${server}_${tool} for me`, kind: "other", rawInput: {} }, meta: undefined, options: undefined } : toolCallShape(how.shape ?? "claude", server, tool, "f1", {}, how.kind);
+    // A server's own question about the call arrives as the same kind of request as a tool approval, but without the adapter's approval flag.
+    const request = how.elicitation ? { meta: undefined, options: [{ optionId: "accept", name: "Allow", kind: "allow_once" }, { optionId: "decline", name: "Deny", kind: "reject_once" }] } : { meta: parts.meta, options: parts.options };
+    update(sessionId, { sessionUpdate: "tool_call", status: "pending", ...parts.report });
+    const { allowed } = await requestPermission(sessionId, parts.request, request);
     if (!allowed && how.onReject === "end") return false;
   } else if (step.mcp) {
     const allowed = await mcpStep(sessionId, step.mcp, sessions.get(sessionId)!.mcp[0]);

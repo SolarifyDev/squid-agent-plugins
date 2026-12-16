@@ -10,7 +10,8 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { harnessEnvironment } from "./env.ts";
 
-export type McpToolShape = { toolName: string; serverField: string; toolField: string };
+// Where an adapter writes which server and tool a call is for, in fields a model cannot write; `toolName` (optional) is the value of the call's `name`.
+export type McpToolShape = { toolName: string | undefined; serverField: string; toolField: string };
 export type HarnessFile = { path: string; content: string };
 export type Action = "sign-in" | "check" | "install-adapter";
 export type Adapter = { package: string; version: string; integrity: string; bin: string };
@@ -31,7 +32,10 @@ export type Descriptor = {
   localTools: { args: string[]; env: Record<string, string>; files: HarnessFile[]; meta: Record<string, unknown> | undefined; unswitchable: string | undefined };
   signIn: { args: string[] } | undefined;
   systemPrompt: { kind: "meta"; path: string[] } | { kind: "firstPrompt" };
-  permissions: { mcpTool: McpToolShape | undefined; nameFields: string[] };
+  // mcpTool: structured fields. nameFields: fields the adapter writes a spelling of "server + tool" in (any kind). titleFormats: titles like "{server}: {tool}"
+  // (a title can hold model text, so only for kinds that are not a command, an edit, a delete, a move or a fetch). normalizeServer: the tool rewrites
+  // characters of the server name (compared that way). requestFlag: a field of the permission REQUEST that must be true, so a server's own elicitation is not mistaken for a tool approval.
+  permissions: { mcpTool: McpToolShape | undefined; nameFields: string[]; titleFormats: string[]; normalizeServer: boolean; requestFlag: string | undefined };
   tripwire: { allowReadsUnderHome: boolean };
   capabilities: { loadSession: boolean; cancel: boolean; usage: boolean; endsTurnOnRejection: boolean };
   envPass: string[];
@@ -93,6 +97,13 @@ function files(id: unknown, value: unknown, field: string): HarnessFile[] {
     if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) fail(id, `"${field}" path "${path}" must stay inside the harness's own directory`);
     return { path, content: typeof file.content === "string" ? file.content : fail(id, `"${field}" content must be text`) };
   });
+}
+
+// "{server}: {tool}": exactly these two placeholders and fixed text around them, nothing else.
+function titleFormats(id: unknown, value: unknown): string[] {
+  const formats = strings(id, value ?? [], "permissions.titleFormats");
+  for (const format of formats) if (!format.includes("{server}") || !format.includes("{tool}") || format.replaceAll("{server}", "").replaceAll("{tool}", "").includes("{")) fail(id, `"permissions.titleFormats" entry "${format}" must contain {server} and {tool} and no other placeholder`);
+  return formats;
 }
 
 function parseAdapter(id: unknown, value: unknown): Adapter | undefined {
@@ -165,7 +176,7 @@ export function parseDescriptor(source: unknown, kind: Kind = "known"): Descript
     localTools: { args: toolArgs, env: toolEnv, files: toolFiles, meta: localTools.meta === undefined ? undefined : object(id, localTools.meta, "localTools.meta"), unswitchable: typeof localTools.unswitchable === "string" ? localTools.unswitchable : undefined },
     signIn,
     systemPrompt: raw.systemPrompt === undefined ? { kind: "firstPrompt" } : parseSystemPrompt(id, raw.systemPrompt),
-    permissions: { mcpTool: mcpTool && { toolName: text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") }, nameFields: strings(id, permissions.nameFields ?? [], "permissions.nameFields") },
+    permissions: { mcpTool: mcpTool && { toolName: mcpTool.toolName === undefined ? undefined : text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") }, nameFields: strings(id, permissions.nameFields ?? [], "permissions.nameFields"), titleFormats: titleFormats(id, permissions.titleFormats), normalizeServer: permissions.normalizeServer === true, requestFlag: permissions.requestFlag === undefined ? undefined : text(id, permissions.requestFlag, "permissions.requestFlag") },
     tripwire: { allowReadsUnderHome: tripwire.allowReadsUnderHome === true },
     capabilities: { loadSession: capabilities.loadSession !== false, cancel: capabilities.cancel !== false, usage: capabilities.usage !== false, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
     envPass: strings(id, object(id, raw.env ?? { pass: [] }, "env").pass ?? [], "env.pass"),

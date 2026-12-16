@@ -36,5 +36,11 @@
   "checked": {
     "status": "docs"
   },
-  "registryId": "gemini"
+  "registryId": "gemini",
+  "permissions": {
+    "mcpTool": {
+      "serverField": "_meta.gemini-cli.mcp.server_name",
+      "toolField": "_meta.gemini-cli.mcp.tool_name"
+    }
+  }
 }

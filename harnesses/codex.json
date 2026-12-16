@@ -41,5 +41,13 @@
   "checked": {
     "status": "docs"
   },
-  "registryId": "codex-acp"
+  "registryId": "codex-acp",
+  "permissions": {
+    "mcpTool": {
+      "serverField": "rawInput.server",
+      "toolField": "rawInput.tool"
+    },
+    "requestFlag": "_meta.is_mcp_tool_approval",
+    "normalizeServer": true
+  }
 }

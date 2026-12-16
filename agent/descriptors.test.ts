@@ -66,7 +66,9 @@ test("Claude Code: no built-in tool, no setting source, its own config directory
   assert.deepEqual((d.localTools.meta as any).claudeCode.options.settingSources, []);
   assert.equal(d.isolation.env.CLAUDE_CONFIG_DIR, "{harnessHome}/claude");
   assert.equal(d.isolation.env.CLAUDE_CODE_EXECUTABLE, "{toolPath}");
-  assert.deepEqual(d.permissions.nameFields, ["_meta.claudeCode.toolName"]);
+  assert.deepEqual(d.permissions.nameFields, ["name"]);
+  assert.deepEqual(d.permissions.titleFormats, ["{server}: {tool}"]);
+  assert.equal(d.permissions.normalizeServer, true);
   assert.equal(d.adapter?.package, "@agentclientprotocol/claude-agent-acp");
   assert.equal(d.adapter?.version, "0.118.0");
 });
