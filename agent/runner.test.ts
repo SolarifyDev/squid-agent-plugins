@@ -14,7 +14,7 @@ test("the runner announces its name, platform, version and the harnesses it foun
   const { squid, launch } = await makeRig(t, say("hi"));
 
   const runner = await launch();
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await squid.until(() => runner.out.lines.some((l) => /Waiting for questions/.test(l)), "the banner");
 
   assert.deepEqual(squid.announced[0], { name: "Test Computer", platform: "test-x64", version: "0.1.0", harnesses: [{ id: "fake", displayName: "Fake Harness", version: "9.9.9", ready: true, problem: null }] });
   assert.ok(runner.out.lines.some((l) => l.includes(`Connected to ${squid.url} as Mars`)));
@@ -25,7 +25,7 @@ test("a harness that is not installed is announced as not ready, with the reason
   const { squid, launch } = await makeRig(t, say("hi"), { descriptor: { detect: { command: "no-such-harness-binary", versionArgs: [] } } });
 
   const runner = await launch();
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await squid.until(() => runner.out.lines.some((l) => /Waiting for questions/.test(l)), "the banner");
 
   assert.equal(squid.announced[0].harnesses[0].ready, false);
   assert.match(squid.announced[0].harnesses[0].problem, /not installed/);
@@ -170,6 +170,7 @@ test("a shell command the harness asks for is refused, the empty turn is nudged 
   const run = squid.enqueue({ input: { kind: "message", text: "List my files" } });
 
   await finished(run);
+  await wait(60);
 
   assert.equal(squid.text(run.id), "I can only use Squid's tools.");
   assert.deepEqual(harness.of("permission").map((p) => p.allowed), [false]);
@@ -259,6 +260,7 @@ test("a harness that crashes mid-answer: the text so far is kept and the run fai
   const run = squid.enqueue();
 
   await finished(run);
+  await wait(60);
   const finish = squid.record(run.id).finishes[0];
 
   assert.equal(squid.text(run.id), "Half an answer");

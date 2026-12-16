@@ -23,7 +23,7 @@ function run(args: string[]) {
 
 test("the bundle exists and is plain JavaScript with a node shebang", () => {
   assert.ok(existsSync(dist));
-  assert.match(readFileSync(dist, "utf8").split("\n")[0], /^#!\/usr\/bin\/env node$/);
+  assert.match(readFileSync(dist, "utf8").split("\n")[0], /^#!\/usr\/bin\/env node\r?$/);
 });
 
 test("--version and --help work without type stripping", async () => {

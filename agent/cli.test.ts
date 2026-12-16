@@ -21,6 +21,11 @@ async function setup(t: any, over: Partial<CliDeps> = {}) {
   return { squid, deps, out, dataDir };
 }
 
+// Online means announced to Squid and the banner printed (the server sees the announcement first).
+async function online(squid: FakeSquid, deps: CliDeps): Promise<void> {
+  await squid.until(() => squid.announced.length > 0 && (deps.out as ReturnType<typeof recordingOut>).lines.some((l) => /Waiting for questions/.test(l)), "the runner to come online");
+}
+
 function running(deps: CliDeps, args: Parameters<typeof connectCommand>[0]) {
   const controller = new AbortController();
   const done = connectCommand(args, deps, controller.signal);
@@ -50,9 +55,9 @@ test("other commands and mistakes", () => {
 });
 
 test("the data folder follows each platform's custom", () => {
-  assert.equal(defaultDataDir("darwin", {}, "/Users/me"), "/Users/me/Library/Application Support/squid-agent");
-  assert.equal(defaultDataDir("linux", {}, "/home/me"), "/home/me/.local/share/squid-agent");
-  assert.equal(defaultDataDir("linux", { XDG_DATA_HOME: "/x" }, "/home/me"), "/x/squid-agent");
+  assert.equal(defaultDataDir("darwin", {}, "/Users/me"), join("/Users/me", "Library", "Application Support", "squid-agent"));
+  assert.equal(defaultDataDir("linux", {}, "/home/me"), join("/home/me", ".local", "share", "squid-agent"));
+  assert.equal(defaultDataDir("linux", { XDG_DATA_HOME: "/x" }, "/home/me"), join("/x", "squid-agent"));
   assert.match(defaultDataDir("win32", { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" }, "C:\\Users\\me"), /squid-agent$/);
 });
 
@@ -62,7 +67,7 @@ test("connect with a code pairs, stores the token outside the config, and goes o
   const { squid, deps, out, dataDir } = await setup(t);
 
   const run = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
 
   assert.deepEqual(squid.pairings[0], { code: pairingCode, name: "Test Computer", platform: "test-x64", version: "0.1.0" });
   assert.equal(squid.requests.find((r) => r.method === "PUT")?.headers["x-squid-runner-token"], squid.runnerToken);
@@ -79,7 +84,7 @@ test("the token and the pairing code are never printed", async (t) => {
   const { squid, deps, out } = await setup(t);
 
   const run = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
   await run.stop();
 
   assert.equal(shown(out).includes(squid.runnerToken), false);
@@ -89,7 +94,7 @@ test("the token and the pairing code are never printed", async (t) => {
 test("without a code, connect uses the stored token", async (t) => {
   const { squid, deps } = await setup(t);
   const first = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
   await first.stop();
   squid.announced.length = 0;
 
@@ -119,7 +124,7 @@ test("a computer paired with one server will not silently talk to another", asyn
   const other = await FakeSquid.start();
   t.after(() => other.stop());
   const first = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
   await first.stop();
 
   await assert.rejects(connectCommand({ command: "connect", server: other.url }, deps, new AbortController().signal), /paired with/i);
@@ -130,7 +135,7 @@ test("http to a computer that is not this one gets a warning; this computer does
   const { squid, deps, out } = await setup(t);
 
   const local = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
   await local.stop();
   assert.equal(shown(out).includes("not encrypted"), false);
 
@@ -149,7 +154,7 @@ test("turning certificate checking off through the environment is refused", asyn
 test("a revoked computer deletes its stored token and says how to connect again", async (t) => {
   const { squid, deps, out, dataDir } = await setup(t);
   const run = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
 
   squid.revoked = true;
   const code = await run.done;
@@ -163,7 +168,7 @@ test("a revoked computer deletes its stored token and says how to connect again"
 test("a second connect on the same data folder is refused while the first runs", async (t) => {
   const { squid, deps } = await setup(t);
   const first = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
 
   await assert.rejects(connectCommand({ command: "connect", server: squid.url }, deps, new AbortController().signal), /already running/i);
   await first.stop();
@@ -183,7 +188,7 @@ test("a lock left by a dead process is taken over, and released on stop", async 
 test("a run through connect works end to end and leaves no folder behind when stopped", async (t) => {
   const { squid, deps, dataDir } = await setup(t);
   const run = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
   const queued = squid.enqueue();
   await squid.until(() => squid.record(queued.id).finishes.length > 0, "the finish");
 
@@ -204,7 +209,7 @@ test("status before pairing says so", async (t) => {
 test("status after pairing shows the server, the person, the computer and the harnesses, but no secret", async (t) => {
   const { squid, deps, out } = await setup(t);
   const first = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
   await first.stop();
   out.lines.length = 0;
 
@@ -221,7 +226,7 @@ test("status after pairing shows the server, the person, the computer and the ha
 test("status with the server unreachable still shows what is known and says it cannot reach Squid", async (t) => {
   const { squid, deps, out } = await setup(t);
   const first = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
   await first.stop();
   await squid.cutOff();
   out.lines.length = 0;
@@ -234,7 +239,7 @@ test("status with the server unreachable still shows what is known and says it c
 test("disconnect deletes the token, the settings, the remembered sessions and the folders, and says how to finish in Squid", async (t) => {
   const { squid, deps, out, dataDir } = await setup(t);
   const first = running(deps, { command: "connect", server: squid.url, code: pairingCode });
-  await squid.until(() => squid.announced.length > 0, "the announcement");
+  await online(squid, deps);
   await first.stop();
   mkdirSync(join(dataDir, "work", "x"), { recursive: true });
   writeFileSync(join(dataDir, "sessions.json"), "{}");
