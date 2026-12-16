@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { writePrivateFile } from "../bridge/forwarding.ts";
 import { descriptorHash, type Descriptor, type Detected } from "./catalogue.ts";
 
-export type CheckRecord = { toolVersion: string | null; adapterVersion: string | null; descriptorHash: string; at: number; attemptedAt?: number; autoRecheck?: boolean; tools?: string[]; unknownTools?: string[]; localToolsRefused?: number; localToolsDenied?: number; questions?: number; transport?: "stdio" | "http" };
+export type CheckRecord = { toolVersion: string | null; adapterVersion: string | null; descriptorHash: string; at: number; attemptedAt?: number; autoRecheck?: boolean; tools?: string[]; unknownTools?: string[]; unaskedTools?: string[]; localToolsRefused?: number; localToolsDenied?: number; questions?: number; transport?: "stdio" | "http" };
 
 export class CheckStore {
   private readonly path: string;
@@ -30,7 +30,7 @@ export class CheckStore {
   }
 
   // `proof`: the exact names of the tools it said it can call, how many local tools it tried and was refused, and how many questions the check asked.
-  pass(descriptor: Descriptor, installed: Pick<Detected, "version">, autoRecheck: boolean, proof: { tools?: string[]; unknownTools?: string[]; localToolsRefused?: number; localToolsDenied?: number; questions?: number; transport?: "stdio" | "http" } = {}): void {
+  pass(descriptor: Descriptor, installed: Pick<Detected, "version">, autoRecheck: boolean, proof: { tools?: string[]; unknownTools?: string[]; unaskedTools?: string[]; localToolsRefused?: number; localToolsDenied?: number; questions?: number; transport?: "stdio" | "http" } = {}): void {
     this.records[descriptor.id] = { toolVersion: installed.version, adapterVersion: descriptor.adapter?.version ?? null, descriptorHash: descriptorHash(descriptor), at: Date.now(), attemptedAt: Date.now(), autoRecheck, ...proof };
     this.write();
   }

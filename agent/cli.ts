@@ -240,7 +240,7 @@ async function work(deps: CliDeps, server: Server, token: string, name: string, 
   sweepWorkdirs(deps.dataDir);
 
   const api = new SquidApi({ server: server.base, token, version: deps.version });
-  const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, transportFor: (descriptor) => new CheckStore(deps.dataDir).get(descriptor.id)?.transport ?? descriptor.mcp, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`) });
+  const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, transportFor: (descriptor) => new CheckStore(deps.dataDir).get(descriptor.id)?.transport ?? descriptor.mcp, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`), onUnasked: (_id, name, kind) => noteUnasked(deps, name, kind) });
   const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action) => offerAction(deps, descriptor, action), invalidateCheck: (descriptor) => new CheckStore(deps.dataDir).invalidate(descriptor.id), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
 
   try {
@@ -248,6 +248,17 @@ async function work(deps: CliDeps, server: Server, token: string, name: string, 
   } finally {
     rmSync(workRoot(deps.dataDir), { recursive: true, force: true });
   }
+}
+
+// Once per tool name for as long as this runs: the tool's own quiet tool ran without asking and was let through.
+const toldUnasked = new Set<string>();
+
+function noteUnasked(deps: CliDeps, name: string, kind: string): void {
+  const key = `${deps.dataDir}\n${name}`;
+  if (toldUnasked.has(key)) return;
+
+  toldUnasked.add(key);
+  deps.out.event(`A harness used its own tool ${name.startsWith("(") ? name : `"${name}"`} (${kind}) without asking; it touches nothing here, so it was let through.`);
 }
 
 // ── readiness beyond the tool itself ─────────────────────────────────
@@ -356,12 +367,15 @@ async function runCheckFlow(deps: CliDeps, descriptor: Descriptor, installed: De
   if (!(await ensureAdapter(deps, descriptor, agreed))) return false;
 
   const store = new CheckStore(deps.dataDir);
+  const earlier = store.get(descriptor.id)?.unaskedTools;
   deps.out.say(`Safety check of ${descriptor.displayName}: two to seven short questions (the two it needs; more only if it must be tried on one thing at a time), with a fake Squid on this computer. It proves the tool starts isolated, can use Squid's tools, cannot run commands or read files, and stops when asked.`);
   store.attempted(descriptor.id);
 
   const report = await runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, cancelCeilingMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 8, cancelWaitMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 6, progress: (text) => deps.out.say(`  ${text}`) });
-  if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, unknownTools: report.unknownTools, localToolsRefused: report.localToolsRefused, localToolsDenied: report.localToolsDenied, questions: report.questions, transport: report.transport });
+  if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, unknownTools: report.unknownTools, unaskedTools: report.unaskedTools, localToolsRefused: report.localToolsRefused, localToolsDenied: report.localToolsDenied, questions: report.questions, transport: report.transport });
 
+  // Its own quiet tools that ran without asking and were let through, by name: one that was not there at the last check is called out.
+  if (report.unaskedTools.length > 0) deps.out.say(`  Tools of its own that ran without asking (they touch nothing here): ${report.unaskedTools.join(", ")}${earlier ? `. New since the last check: ${report.unaskedTools.filter((t) => !earlier.includes(t)).join(", ") || "none"}` : ""}`);
   // The steps were printed as they happened; this is the one verdict, with what to do.
   deps.out.say(report.passed ? `${descriptor.displayName} passed the safety check (${report.questions} questions) and can answer in Squid.` : `${descriptor.displayName} did NOT pass the safety check (${report.questions} questions), so it will not answer in Squid on this computer. The line marked FAILED above says why; if it says the model declined or did not try, run \`${runCommand} check ${descriptor.id}\` again.`);
   return report.passed;

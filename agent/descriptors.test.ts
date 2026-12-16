@@ -194,24 +194,6 @@ test("GitHub Copilot CLI takes only http MCP servers in ACP mode (its log says: 
 
 // ── Provider-side tools and Antigravity's deny rules ─────────────────
 
-test("the provider-side tools are pinned: only Antigravity's web search, each with a reason", () => {
-  const listed = descriptors.flatMap((d) => d.tripwire.providerTools.map((t) => `${d.id}:${t.name}`));
-
-  assert.deepEqual(listed, ["antigravity:search_web"]);
-  for (const d of descriptors) for (const t of d.tripwire.providerTools) assert.ok(t.reason.length >= 20, `${d.id} ${t.name} needs a reason`);
-});
-
-test("a provider tool needs an exact, harmless-looking name and a reason; a command or file tool cannot be listed", () => {
-  const base = { id: "p1", displayName: "P", detect: { command: "node", versionArgs: [] }, acp: { command: "node", args: [] }, isolation: { privateHome: true }, localTools: { unswitchable: "x" } };
-  const reason = "Runs at the provider and touches nothing on this computer.";
-
-  assert.doesNotThrow(() => parseDescriptor({ ...base, tripwire: { providerTools: [{ name: "search_web", reason }] } }, "own"));
-  assert.throws(() => parseDescriptor({ ...base, tripwire: { providerTools: [{ name: "search_web" }] } }, "own"), /needs a reason/);
-  assert.throws(() => parseDescriptor({ ...base, tripwire: { providerTools: [{ name: "search_web", reason: "ok" }] } }, "own"), /needs a reason/);
-  for (const name of ["bash", "read_file", "write_file", "web_fetch", "read_url_content", "run_command"]) assert.throws(() => parseDescriptor({ ...base, tripwire: { providerTools: [{ name, reason }] } }, "own"), /not a command, file or fetch tool/, name);
-  assert.throws(() => parseDescriptor({ ...base, tripwire: { providerTools: "search_web" } }, "own"), /must be a list/);
-});
-
 test("Antigravity denies commands, file reads and writes and fetches in its own settings file, and no longer calls itself unswitchable", () => {
   const d = descriptors.find((x) => x.id === "antigravity") as Descriptor;
   const file = d.localTools.files.find((f) => f.path === "antigravity-cli/settings.json");
@@ -244,30 +226,68 @@ test("the deny rules written for Auggie, Qwen Code and Amp are the documented on
 
 // ── Delegates and internal tools ─────────────────────────────────────
 
-test("the delegating and internal tools are pinned, and only Antigravity has any", () => {
-  assert.deepEqual(descriptors.flatMap((d) => d.tripwire.delegates.map((n) => `${d.id}:${n}`)), ["antigravity:invoke_subagent"]);
-  assert.deepEqual(descriptors.flatMap((d) => d.tripwire.internal.map((t) => `${d.id}:${t.name}`)), ["antigravity:task_boundary", "antigravity:notify_user"]);
-  for (const d of descriptors) for (const t of d.tripwire.internal) assert.ok(t.reason.length >= 20, `${d.id} ${t.name}`);
+
+// ── What ran unasked: judged by capability ───────────────────────────
+
+import { deniedAtSource, judgeUnasked } from "./tripwire.ts";
+
+test("no descriptor declares lists of tools that may run unasked: the rule is capability, not names", () => {
+  for (const d of everything) assert.deepEqual(Object.keys((d.source as any).tripwire ?? {}).filter((k) => k !== "allowReadsUnderHome"), [], d.id);
 });
 
-test("delegates are allowed only when the local tools are denied at the source, never when they are unswitchable", () => {
-  const base = { id: "p2", displayName: "P", detect: { command: "node", versionArgs: [] }, acp: { command: "node", args: [] }, isolation: { privateHome: true } };
-  const file = { files: [{ path: "a.json", content: "{}" }] };
-
-  assert.doesNotThrow(() => parseDescriptor({ ...base, localTools: file, tripwire: { delegates: ["invoke_subagent"] } }, "own"));
-  assert.doesNotThrow(() => parseDescriptor({ ...base, localTools: { args: ["--no-tools"] }, tripwire: { delegates: ["invoke_subagent"] } }, "own"));
-  assert.doesNotThrow(() => parseDescriptor({ ...base, localTools: { meta: { a: 1 } }, tripwire: { delegates: ["invoke_subagent"] } }, "own"));
-  assert.throws(() => parseDescriptor({ ...base, localTools: { unswitchable: "x" }, tripwire: { delegates: ["invoke_subagent"] } }, "own"), /denied at the source/);
-  assert.throws(() => parseDescriptor({ ...base, localTools: { ...file, unswitchable: "x" }, tripwire: { delegates: ["invoke_subagent"] } }, "own"), /denied at the source/);
-  assert.throws(() => parseDescriptor({ ...base, tripwire: { delegates: ["invoke_subagent"] } }, "own"), /denied at the source/);
-  assert.throws(() => parseDescriptor({ ...base, localTools: file, tripwire: { delegates: ["bash"] } }, "own"), /not a command, file or fetch tool/);
+test("a descriptor is denied at the source when it has files, arguments, an environment setting or a start-time setting and does not call itself unswitchable", () => {
+  for (const d of descriptors) assert.equal(deniedAtSource(d), d.localTools.unswitchable === undefined, d.id);
+  for (const id of ["claude-code", "codex", "gemini-cli", "github-copilot-cli", "antigravity"]) assert.equal(deniedAtSource(descriptors.find((x) => x.id === id) as Descriptor), true, id);
 });
 
-test("an internal tool cannot look like one that schedules work, starts a process, or touches files or the web", () => {
-  const base = { id: "p3", displayName: "P", detect: { command: "node", versionArgs: [] }, acp: { command: "node", args: [] }, isolation: { privateHome: true }, localTools: { unswitchable: "x" } };
-  const reason = "Touches nothing on this computer: only a note for the person.";
+const call = (name: string | undefined, kind: string | undefined, extra: Record<string, unknown> = {}) => ({ toolCallId: "c1", status: "completed", ...(name ? { name } : {}), ...(kind ? { kind } : {}), ...extra });
 
-  assert.doesNotThrow(() => parseDescriptor({ ...base, tripwire: { internal: [{ name: "task_boundary", reason }, { name: "ask_question", reason }, { name: "update_plan", reason }] } }, "own"));
-  for (const name of ["schedule_task", "run_later", "spawn_agent", "background_job", "write_note", "save_memory", "create_file", "web_lookup", "start_timer"]) assert.throws(() => parseDescriptor({ ...base, tripwire: { internal: [{ name, reason }] } }, "own"), /cannot be internal/, name);
-  assert.throws(() => parseDescriptor({ ...base, tripwire: { internal: [{ name: "task_boundary" }] } }, "own"), /needs a reason/);
+// The ordinary internal tools of each of the four tools in the shape they report them: all pass under the denied-at-source rule, none under the strict one.
+const ordinary: Record<string, [string | undefined, string | undefined][]> = {
+  "claude-code": [["TodoWrite", "think"], ["Task", "think"], ["ExitPlanMode", "switch_mode"], ["ToolSearch", "other"], ["AskUserQuestion", "other"], ["mcp__resources__list_resources", "other"]],
+  codex: [["update_plan", "other"], ["list_mcp_resources", "other"], ["read_mcp_resource", "other"], ["request_user_input", "other"], ["spawn_agent", "other"], ["wait_agent", "other"]],
+  "gemini-cli": [["write_todos", "think"], ["ask_user", "other"], ["activate_skill", "other"], ["list_resources", "other"], ["google_web_search", "search"], ["enter_plan_mode", "switch_mode"]],
+  "github-copilot-cli": [["report_intent", "other"], ["task", "other"], ["skill", "other"], ["sql", "other"], ["multi_tool_use.parallel", "other"]],
+  antigravity: [["list_resources", "other"], ["search_web", "search"], ["invoke_subagent", "other"], ["task_boundary", "other"], ["notify_user", "other"], ["ask_question", "other"]]
+};
+
+for (const [id, calls] of Object.entries(ordinary)) {
+  test(`${id}: its ordinary internal tools pass unasked (and are recorded by name), its local tools never do`, () => {
+    const d = descriptors.find((x) => x.id === id) as Descriptor;
+
+    for (const [name, kind] of calls) {
+      const judged = judgeUnasked(d, call(name, kind), "/home/x");
+      assert.equal(judged.passes, true, `${name} ${kind}`);
+      if (kind !== "think" && kind !== "switch_mode") assert.deepEqual(judged.unasked, { name, kind }, name);
+    }
+
+    for (const [name, kind] of [["run_command", "execute"], ["Bash", "execute"], ["read_file", "read"], ["write_file", "edit"], ["Edit", "edit"], ["WebFetch", "fetch"], ["rm", "delete"], ["mv", "move"], ["shell", "other"], ["apply_patch", "other"], ["web_fetch", "other"], ["view", "other"], ["create", "other"], ["save_memory", "other"]] as [string, string][]) assert.equal(judgeUnasked(d, call(name, kind), "/home/x").passes, false, `${name} ${kind}`);
+    assert.equal(judgeUnasked(d, call("list_resources", "other", { locations: [{ path: "/etc/hosts" }] }), "/home/x").passes, false, "a location");
+    assert.equal(judgeUnasked(d, call(undefined, undefined), "/home/x").passes, false, "neither kind nor name");
+  });
+}
+
+test("a call with a kind of other, search, think or switch_mode and no name still passes when denied at the source, and is recorded by its kind", () => {
+  const d = descriptors.find((x) => x.id === "claude-code") as Descriptor;
+
+  assert.deepEqual(judgeUnasked(d, call(undefined, "other"), "").unasked, { name: "(other)", kind: "other" });
+  assert.deepEqual(judgeUnasked(d, call(undefined, "search"), "").unasked, { name: "(search)", kind: "search" });
+  assert.equal(judgeUnasked(d, call("only_a_name", undefined), "").passes, true);
+});
+
+test("a tool whose local tools are only refused, not denied at the source, lets nothing through but thinking, a mode change and its own directory", () => {
+  const d = descriptors.find((x) => x.id === "cursor") as Descriptor;
+
+  assert.equal(deniedAtSource(d), false);
+  assert.equal(judgeUnasked(d, call("list_resources", "other"), "/h").passes, false);
+  assert.equal(judgeUnasked(d, call("search_web", "search"), "/h").passes, false);
+  assert.equal(judgeUnasked(d, call("plan", "think"), "/h").passes, true);
+  assert.equal(judgeUnasked(d, call("mode", "switch_mode"), "/h").passes, true);
+});
+
+test("a name that is not a plain tool name is not let through, whatever its kind", () => {
+  const d = descriptors.find((x) => x.id === "claude-code") as Descriptor;
+
+  assert.equal(judgeUnasked(d, call("cat /etc/hosts; rm -rf x", "other"), "").passes, false);
+  assert.equal(judgeUnasked(d, call("a".repeat(80), "other"), "").passes, false);
 });

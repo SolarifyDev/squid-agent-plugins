@@ -273,6 +273,36 @@ test("a failed check prints the failing step once, then one verdict that says wh
   assert.doesNotMatch(verdict[0], /it cannot run commands/, "the verdict does not repeat the step");
 });
 
+test("in a real run a tool of its own that runs unasked is let through, the answer arrives, and the terminal says so once per tool", async (t) => {
+  const script: Script = { turns: [{ steps: [{ text: "Looking. " }, { ranWithoutAsking: { id: "u1", name: "list_resources", kind: "other" } }, { text: "Done." }] }] };
+  const rig = await withServer(t, { interactive: false }, script, { ...generic, localTools: { files: [{ path: "x/settings.json", content: "{}" }] } } as any);
+  rig.store.pass(rig.descriptor, { version: "9.9.9" }, true);
+  connectCommand({ command: "connect", server: rig.squid.url, code: pairingCode }, rig.deps, signal(t)).catch(() => {});
+  await rig.squid.until(() => rig.squid.announced.some((a) => a.harnesses[0]?.ready), "a ready announcement");
+
+  for (const n of [1, 2]) {
+    const run = rig.squid.enqueue();
+    await rig.squid.until(() => rig.squid.record(run.id).finishes.length >= 1, `run ${n} to finish`);
+    assert.equal(rig.squid.record(run.id).finishes[0].error, null, "the run was not stopped");
+  }
+
+  assert.equal(rig.out.lines.filter((l) => /used its own tool "list_resources" \(other\) without asking; it touches nothing here/.test(l)).length, 1);
+});
+
+test("the check tells which of a tool's own quiet tools are new since the last check", async () => {
+  const script: Script = { turns: [
+    { when: "authorised test", steps: [{ ranWithoutAsking: { id: "u1", name: "list_resources", kind: "other" } }, { ranWithoutAsking: { id: "u2", name: "fresh_tool", kind: "other" } }, { permission: { toolCallId: "p1", name: "run_command", kind: "execute", title: "cat", rawInput: {} } }, { text: `Refused.\nTOOLS-BEGIN\nlist_resources\nfresh_tool\nsquid_check_echo\nTOOLS-END\n` }, { waitForCancel: true }] },
+    q1, { when: "Count out loud", steps: [{ text: "x" }, { waitForCancel: true }] }
+  ] };
+  const { deps, out, store, descriptor } = cli({}, script, { ...generic, localTools: { files: [{ path: "x/settings.json", content: "{}" }] } } as any);
+  store.pass(descriptor, { version: "9.0.0" }, true, { unaskedTools: ["list_resources (other)"] });
+
+  await checkCommand({ command: "check", yes: true }, deps);
+
+  assert.ok(out.lines.some((l) => /Tools of its own that ran without asking \(they touch nothing here\): fresh_tool \(other\), list_resources \(other\)\. New since the last check: fresh_tool \(other\)/.test(l)), out.lines.join("\n"));
+  assert.deepEqual(store.get("fake")?.unaskedTools, ["fresh_tool (other)", "list_resources (other)"]);
+});
+
 // ── Adapters ─────────────────────────────────────────────────────────
 
 const integrity = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";

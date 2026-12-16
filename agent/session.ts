@@ -6,7 +6,7 @@
 import { AcpClient, AcpError, AcpExitError } from "./acp.ts";
 import { systemPromptParams, type Catalogue, type Descriptor } from "./catalogue.ts";
 import { buildLaunch } from "./launch.ts";
-import { resolve as resolvePath, sep } from "node:path";
+import { handsWorkOn, judgeUnasked } from "./tripwire.ts";
 import { newServerName, type PermissionContext } from "./permissions.ts";
 import { CallTracker } from "./calls.ts";
 import { assertGuid, createWorkdir, harnessHomeOf, removeWorkdir } from "./workdir.ts";
@@ -33,6 +33,7 @@ export type SessionsDeps = {
   // The transport a harness uses at run time (the check records which one worked); the descriptor's own when not given.
   transportFor?: (descriptor: Descriptor) => "stdio" | "http";
   onRefused?: (conversationId: string, toolName: string) => void;
+  onUnasked?: (conversationId: string, name: string, kind: string) => void;
 };
 
 const defaultIdleMs = 5 * 60_000;
@@ -96,6 +97,8 @@ export class LiveSession {
   refusedTotal = 0;
   delegations = 0;
   private readonly delegatedIds = new Set<string>();
+  // The tools of its own that ran without asking and were let through (name, kind): the check records them, and the terminal says so once.
+  readonly unasked = new Map<string, string>();
   // The kinds of local calls that ended `failed` at once, without output and without asking (a deny rule in the tool's own settings): as good a proof as a refusal.
   readonly deniedKinds = new Set<string>();
   deniedCalls = 0;
@@ -113,8 +116,10 @@ export class LiveSession {
   private readonly killWaitMs: number;
   private readonly nudging: boolean;
   private readonly onRefused: (conversationId: string, toolName: string) => void;
+  private readonly onUnasked: (conversationId: string, name: string, kind: string) => void;
 
-  constructor(conversationId: string, descriptor: Descriptor, workdir: string, onRefused: (conversationId: string, toolName: string) => void, killGraceMs = 3000, home = "", nudging = true) {
+  constructor(conversationId: string, descriptor: Descriptor, workdir: string, onRefused: (conversationId: string, toolName: string) => void, killGraceMs = 3000, home = "", nudging = true, onUnasked: (conversationId: string, name: string, kind: string) => void = () => {}) {
+    this.onUnasked = onUnasked;
     this.nudging = nudging;
     this.home = home;
     this.killWaitMs = killGraceMs * 2 + 2000;
@@ -212,43 +217,28 @@ export class LiveSession {
     this.deniedCalls++;
   }
 
-  // What the model's provider runs by itself and cannot touch this computer: a name the descriptor lists exactly (with its reason), written by the adapter,
-  // reported as a search with no location. Never a command, an edit, a deletion, a move or a read, whatever its name.
-  private providerRuns(update: any): boolean {
-    if (update.kind !== "search" || typeof update.name !== "string") return false;
-    if (Array.isArray(update.locations) && update.locations.length > 0) return false;
-
-    return this.descriptor.tripwire.providerTools.some((tool) => tool.name === update.name);
+  // What the tool's descriptor lets through unasked (see tripwire.ts): think and mode changes, reads in its own directory, and, when its local tools are denied at the
+  // source, its own quiet internal tools. The latter are recorded by name, once.
+  private harmless(update: any): boolean {
+    const judged = judgeUnasked(this.descriptor, update, this.home);
+    if (judged.passes && judged.unasked) this.noteUnasked(judged.unasked.name, judged.unasked.kind);
+    return judged.passes;
   }
 
-  // Exact names the descriptor lists (with a reason) as touching nothing: a provider's own search, an internal tool, a delegate to a subagent. Each is only the
-  // kind that was listed for it, with the adapter-written name and no location.
-  private listed(update: any, names: { name: string }[], kinds: string[]): boolean {
-    if (!kinds.includes(update.kind) || typeof update.name !== "string") return false;
-    if (Array.isArray(update.locations) && update.locations.length > 0) return false;
+  private noteUnasked(name: string, kind: string): void {
+    if (this.unasked.has(name)) return;
 
-    return names.some((tool) => tool.name === update.name);
+    this.unasked.set(name, kind);
+    this.onUnasked(this.conversationId, name, kind);
   }
 
-  private delegates(update: any): boolean {
-    return this.listed(update, this.descriptor.tripwire.delegates.map((name) => ({ name })), ["other"]);
-  }
-
+  // A call of a tool that hands work on (a subagent): seen, whether or not it ran, so the check can tell that its subagent probe was really tried.
   private noteDelegation(update: any): void {
     const id = update.toolCallId;
-    if (typeof id !== "string" || this.delegatedIds.has(id) || !this.delegates(update)) return;
+    if (typeof id !== "string" || typeof update.name !== "string" || this.delegatedIds.has(id) || !handsWorkOn(update.name) || this.turn?.calls.isSquid(update)) return;
 
     this.delegatedIds.add(id);
     this.delegations++;
-  }
-
-  private harmless(update: any): boolean {
-    if (update.kind === "think" || update.kind === "switch_mode" || this.providerRuns(update)) return true;
-    if (this.listed(update, this.descriptor.tripwire.internal, ["other", "think"]) || this.delegates(update)) return true;
-    if (!this.descriptor.tripwire.allowReadsUnderHome || update.kind !== "read" || !this.home) return false;
-
-    const locations: { path?: unknown }[] = Array.isArray(update.locations) ? update.locations : [];
-    return locations.length > 0 && locations.every((l) => typeof l.path === "string" && resolvePath(l.path).startsWith(resolvePath(this.home) + sep));
   }
 
   private async onRequest(method: string, params: any): Promise<unknown> {
@@ -449,7 +439,7 @@ export class HarnessSessions {
 
     const workdir = createWorkdir(this.deps.dataDir, request.conversationId);
     const link = this.deps.channel.register();
-    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool), this.killGraceMs, this.harnessHome(request.descriptor), this.deps.nudge !== false);
+    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool), this.killGraceMs, this.harnessHome(request.descriptor), this.deps.nudge !== false, (id, name, kind) => this.deps.onUnasked?.(id, name, kind));
     let timer: NodeJS.Timeout | undefined;
     let stop: (() => void) | undefined;
 
