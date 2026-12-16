@@ -170,7 +170,7 @@ export class FakeSquid {
   private async work(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const end = Date.now() + this.pollWaitMs;
     let closed = false;
-    req.on("close", () => (closed = true));
+    res.on("close", () => (closed = true));
 
     while (this.queue.length === 0 && Date.now() < end && !closed) await new Promise((r) => setTimeout(r, 15));
     if (closed) return;

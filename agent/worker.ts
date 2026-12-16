@@ -1,0 +1,350 @@
+// One run, from the moment Squid hands it over to its finish call: check it, open the harness session, give the harness the person's message,
+// send its text back in small batches, answer Cancelling and Lost, report how it ended. Squid learns of tool calls and approvals from its own /mcp,
+// so the runner reports text and the way the turn ended, and nothing else of substance.
+
+import { SquidApi, ApiError, RunnerRevokedError, AbortedError, retrying, type WorkRun, type FinishBody, type RunState } from "./api.ts";
+import { classifyFailure, stopReasonOutcome, type ErrorKind, type Failure, type Outcome } from "./failures.ts";
+import { TextBatcher } from "./batcher.ts";
+import { assertGuid } from "./workdir.ts";
+import { shortId, type Out } from "./ui.ts";
+import type { Catalogue, Descriptor, Detected } from "./catalogue.ts";
+import type { HarnessSessions, LiveSession, TurnResult } from "./session.ts";
+
+export type Settings = { pollSeconds: number; heartbeatMs: number; maxRuns: number; presenceMs: number; batchMs: number; batchChars: number; cancelGraceMs: number; wakeCheckMs: number; wakeGapMs: number; backoffScale: number };
+
+export const defaultSettings: Settings = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1 };
+
+export class RunRejected extends Error {
+  readonly kind: ErrorKind;
+
+  constructor(kind: ErrorKind, message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+class TextTooLongError extends Error {}
+
+// Says once when Squid cannot be reached and once when it can again, however many calls fail in between.
+export class Connectivity {
+  private online = true;
+  private readonly out: Out;
+
+  constructor(out: Out) {
+    this.out = out;
+  }
+
+  failed(error: Error): void {
+    if (!this.online) return;
+
+    this.online = false;
+    this.out.event(`${error.message}. Still trying; answers already started are kept.`);
+  }
+
+  ok(): void {
+    if (this.online) return;
+
+    this.online = true;
+    this.out.event("Squid is reachable again.");
+  }
+}
+
+export type WorkerDeps = {
+  api: SquidApi;
+  sessions: HarnessSessions;
+  catalogue: Catalogue;
+  out: Out;
+  settings: Settings;
+  link: Connectivity;
+  detect: (descriptor: Descriptor) => Promise<Detected>;
+  halt: AbortSignal;
+  abandon: AbortSignal;
+  onRevoked: () => void;
+};
+
+type Plan = { descriptor: Descriptor; detected: Detected; executable: string };
+type Verdict = Outcome & { usage: TurnResult["usage"] };
+
+// ── What the harness is told ─────────────────────────────────────────
+
+// The text of the first prompt in a session that has no memory of the conversation: Squid's own history, and the system prompt when the harness has no slot for it.
+export function buildPrompt(run: WorkRun, descriptor: Descriptor, how: "new" | "loaded" | "reused"): string {
+  if (how !== "new") return run.input.text;
+
+  const parts: string[] = [];
+  if (descriptor.systemPrompt.kind === "firstPrompt") parts.push(`Instructions for this conversation:\n${run.systemPrompt}`);
+
+  if (run.history.length > 0) parts.push(`The conversation so far:\n${run.history.map((turn) => `${turn.role === "assistant" ? "Assistant" : "User"}: ${turn.text}`).join("\n\n")}`);
+  if (parts.length === 0) return run.input.text;
+
+  return `${parts.join("\n\n")}\n\nNow the person writes:\n${run.input.text}`;
+}
+
+const hints: Partial<Record<ErrorKind, string>> = {
+  HarnessNotSignedIn: "Open the tool on this computer, sign in, then ask again.",
+  HarnessLimitReached: "The tool's own usage limit was reached; try again later.",
+  HarnessUnavailable: "Check that the tool is installed and works from a terminal."
+};
+
+// ── The worker ───────────────────────────────────────────────────────
+
+export class RunWorker {
+  private readonly run: WorkRun;
+  private readonly deps: WorkerDeps;
+  private readonly label: string;
+  private readonly lost = new AbortController();
+  private readonly batcher: TextBatcher;
+  private status: "Running" | "Cancelling" | "Lost" = "Running";
+  private cancelReason = "Squid asked to stop";
+  private live: LiveSession | undefined;
+  private heartbeatTimer: NodeJS.Timeout | undefined;
+  private killTimer: NodeJS.Timeout | undefined;
+  private beating = false;
+  private tooLong = false;
+  private revoked = false;
+  private readonly onHalt = () => this.requestCancel("this computer is stopping");
+
+  constructor(run: WorkRun, deps: WorkerDeps) {
+    this.run = run;
+    this.deps = deps;
+    this.label = `conversation ${shortId(run.conversationId)}`;
+    this.batcher = new TextBatcher({ send: (seq, text) => this.sendText(seq, text), flushMs: deps.settings.batchMs, flushChars: deps.settings.batchChars });
+  }
+
+  async execute(): Promise<void> {
+    this.deps.halt.addEventListener("abort", this.onHalt, { once: true });
+    if (this.deps.halt.aborted) this.onHalt();
+
+    try {
+      const plan = await this.validate();
+      this.deps.out.event(`Question received (${this.label}). Answering with ${plan.descriptor.displayName}${plan.detected.version ? ` ${plan.detected.version}` : ""}.`);
+      this.startHeartbeat();
+      await this.finish(await this.answer(plan), plan);
+    } catch (error) {
+      await this.fail(error);
+    } finally {
+      this.cleanup();
+    }
+  }
+
+  // The runner was revoked: stop the harness and send nothing more for this run.
+  revoke(): void {
+    this.revoked = true;
+    this.markLost();
+  }
+
+  // Sends a heartbeat now, for a computer that has just woken up.
+  pulse(): void {
+    void this.beat();
+  }
+
+  // ── Checking the run ───────────────────────────────────────────────
+
+  // Nothing the server sends can choose a command, argument, path, environment variable or URL: the harness is looked up in the local catalogue,
+  // ids must be GUIDs, and the MCP address must have the origin of the server this runner is paired with.
+  private async validate(): Promise<Plan> {
+    const run = this.run;
+    assertGuid("conversationId", run.conversationId);
+    if (!Number.isInteger(run.attempt) || run.attempt < 1) throw new RunRejected("HarnessFailed", "Squid sent a run without a valid attempt number");
+    if (typeof run.runToken !== "string" || run.runToken === "" || typeof run.input?.text !== "string") throw new RunRejected("HarnessFailed", "Squid sent a run that is missing its token or its message");
+
+    this.assertMcpUrl();
+
+    const descriptor = typeof run.harness === "string" ? this.deps.catalogue.get(run.harness) : undefined;
+    if (!descriptor) throw new RunRejected("HarnessUnavailable", `This computer has no "${String(run.harness).slice(0, 40)}" harness set up`);
+
+    const detected = await this.deps.detect(descriptor);
+    if (!detected.ready || !detected.executable) throw new RunRejected("HarnessUnavailable", detected.problem ?? `${descriptor.displayName} is not ready`);
+
+    return { descriptor, detected, executable: detected.executable };
+  }
+
+  private assertMcpUrl(): void {
+    let origin: string | undefined;
+    try {
+      origin = new URL(this.run.mcpUrl).origin;
+    } catch {
+      origin = undefined;
+    }
+
+    if (origin !== this.deps.api.server.origin) throw new RunRejected("HarnessFailed", "Squid sent an MCP address that is not the server this computer is paired with; refusing to send the run's token there");
+  }
+
+  // ── Answering ──────────────────────────────────────────────────────
+
+  private async answer(plan: Plan): Promise<Verdict | undefined> {
+    const { run, deps } = this;
+    const opened = await deps.sessions.open({ conversationId: run.conversationId, descriptor: plan.descriptor, executable: plan.executable, systemPrompt: run.systemPrompt, credentials: { runToken: run.runToken, mcpUrl: run.mcpUrl, spaceId: run.space?.id ?? 0 } });
+    this.live = opened.live;
+
+    if (this.status !== "Running") return { outcome: "cancelled", error: null, usage: null };
+
+    const result = await opened.live.runTurn(buildPrompt(run, plan.descriptor, opened.how), (text) => this.batcher.push(text)).then((turn) => ({ turn }), (error) => ({ error }));
+    await this.drain();
+
+    if (this.status === "Lost") return undefined;
+    return this.verdict(result, opened.live);
+  }
+
+  private verdict(result: { turn?: TurnResult; error?: unknown }, live: LiveSession): Verdict {
+    if (this.tooLong) return { outcome: "failed", error: { kind: "HarnessFailed", message: "The answer is longer than Squid accepts" }, usage: null };
+    if (this.status === "Cancelling") return { outcome: "cancelled", error: null, usage: result.turn?.usage ?? null };
+    if (result.error) return { outcome: "failed", error: classifyFailure(result.error, live.stderrTail), usage: null };
+
+    const turn = result.turn as TurnResult;
+    return { ...stopReasonOutcome(turn.stopReason), usage: turn.usage };
+  }
+
+  private async drain(): Promise<void> {
+    try {
+      await this.batcher.drain();
+    } catch (error) {
+      if (error instanceof TextTooLongError) this.tooLong = true;
+      else if (!(error instanceof AbortedError)) throw error;
+    }
+  }
+
+  // ── Telling Squid ──────────────────────────────────────────────────
+
+  private get signal(): AbortSignal {
+    return AbortSignal.any([this.lost.signal, this.deps.abandon]);
+  }
+
+  private async sendText(seq: number, text: string): Promise<void> {
+    try {
+      const state = await retrying(() => this.deps.api.text(this.run.id, { attempt: this.run.attempt, seq, text }, this.signal), { signal: this.signal, onRetry: (error) => this.deps.link.failed(error), scale: this.deps.settings.backoffScale });
+      this.deps.link.ok();
+      this.observe(state);
+    } catch (error) {
+      throw this.callFailed(error);
+    }
+  }
+
+  // What a failed call to Squid means for this run.
+  private callFailed(error: unknown): Error {
+    if (error instanceof RunnerRevokedError) return this.wasRevoked();
+    if (error instanceof ApiError && [404, 409, 410].includes(error.status)) return this.markLost();
+    if (error instanceof ApiError && error.status === 413) return new TextTooLongError("The answer is longer than Squid accepts");
+
+    return error as Error;
+  }
+
+  private wasRevoked(): Error {
+    this.revoked = true;
+    this.deps.onRevoked();
+    return this.markLost();
+  }
+
+  private markLost(): Error {
+    if (this.status === "Lost") return new AbortedError();
+
+    this.status = "Lost";
+    this.lost.abort();
+    this.live?.cancel();
+    this.armKill();
+    return new AbortedError();
+  }
+
+  private requestCancel(reason: string): void {
+    if (this.status !== "Running") return;
+
+    this.status = "Cancelling";
+    this.cancelReason = reason;
+    this.live?.cancel();
+    this.armKill();
+  }
+
+  // A harness that ignores session/cancel is stopped for good after a grace period.
+  private armKill(): void {
+    this.killTimer ??= setTimeout(() => void this.live?.close(), this.deps.settings.cancelGraceMs);
+  }
+
+  private observe(state: RunState | undefined): void {
+    if (state?.status === "Lost") this.markLost();
+    else if (state?.status === "Cancelling") this.requestCancel("Squid asked to stop");
+  }
+
+  private startHeartbeat(): void {
+    this.heartbeatTimer = setInterval(() => void this.beat(), this.deps.settings.heartbeatMs);
+    this.heartbeatTimer.unref?.();
+  }
+
+  private async beat(): Promise<void> {
+    if (this.beating || this.status === "Lost") return;
+
+    this.beating = true;
+    try {
+      this.observe(await this.deps.api.heartbeat(this.run.id, this.run.attempt, this.signal));
+      this.deps.link.ok();
+    } catch (error) {
+      if (error instanceof RunnerRevokedError) this.wasRevoked();
+      else if (error instanceof ApiError && [404, 409, 410].includes(error.status)) this.markLost();
+      else if (error instanceof ApiError) this.deps.link.failed(error);
+    } finally {
+      this.beating = false;
+    }
+  }
+
+  private async finish(verdict: Verdict | undefined, plan: Plan): Promise<void> {
+    if (!verdict || this.status === "Lost") return this.reportLost();
+
+    const body: FinishBody = { attempt: this.run.attempt, outcome: verdict.outcome, error: verdict.error, usage: verdict.usage, harnessVersion: plan.detected.version, model: this.live?.model ?? null };
+    this.live && this.deps.sessions.release(this.live);
+
+    const answer = await this.sendFinish(body);
+    if (answer) this.report(answer.status, verdict);
+  }
+
+  private async sendFinish(body: FinishBody): Promise<{ status: string } | undefined> {
+    try {
+      const answer = await retrying(() => this.deps.api.finish(this.run.id, body, this.deps.abandon), { signal: this.deps.abandon, onRetry: (error) => this.deps.link.failed(error), scale: this.deps.settings.backoffScale });
+      this.deps.link.ok();
+      return answer;
+    } catch (error) {
+      if (error instanceof RunnerRevokedError) this.wasRevoked();
+      else if (!(error instanceof AbortedError)) this.deps.out.warn(`Could not report how ${this.label} ended: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
+  // ── Saying what happened ───────────────────────────────────────────
+
+  private report(status: string, verdict: Verdict): void {
+    const out = this.deps.out;
+
+    if (status === "Lost") return this.reportLost();
+    if (status === "AwaitingApproval") return out.event(`Squid is waiting for your approval in the web page (${this.label}); the answer continues after you decide.`);
+    if (verdict.outcome === "completed") return out.event(`Answer sent (${this.label}).`);
+    if (verdict.outcome === "cancelled") return out.event(`Stopped (${this.label}): ${this.cancelReason}.`);
+
+    const error = verdict.error as Failure;
+    out.event(`The answer could not be completed (${this.label}): ${error.message}. ${hints[error.kind] ?? ""}`.trim());
+  }
+
+  private reportLost(): void {
+    if (!this.revoked) this.deps.out.event(`Squid took this question back (${this.label}); stopped without sending anything more.`);
+  }
+
+  // The run could not even start, or something broke that is not the harness's doing.
+  private async fail(error: unknown): Promise<void> {
+    if (this.status === "Lost") return this.reportLost();
+
+    const failure: Failure = error instanceof RunRejected ? { kind: error.kind, message: error.message } : classifyFailure(error, this.live?.stderrTail ?? "");
+    await this.drain().catch(() => {});
+
+    const verdict: Verdict = this.status === "Cancelling" ? { outcome: "cancelled", error: null, usage: null } : { outcome: "failed", error: failure, usage: null };
+    const body: FinishBody = { attempt: this.run.attempt, outcome: verdict.outcome, error: verdict.error, usage: null, harnessVersion: null, model: this.live?.model ?? null };
+    if (this.live) this.deps.sessions.release(this.live);
+
+    const answer = await this.sendFinish(body);
+    if (answer) this.report(answer.status, verdict);
+  }
+
+  private cleanup(): void {
+    clearInterval(this.heartbeatTimer);
+    clearTimeout(this.killTimer);
+    this.batcher.stop();
+    this.deps.halt.removeEventListener("abort", this.onHalt);
+    if (this.status === "Lost" && this.live) this.deps.sessions.release(this.live);
+  }
+}

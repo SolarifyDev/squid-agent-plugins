@@ -96,7 +96,7 @@ export function backoffDelay(attempt: number, random: number): number {
   return Math.round(base * (0.8 + 0.4 * random));
 }
 
-export type RetryOptions = { signal?: AbortSignal; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; onRetry?: (error: Error, waitMs: number) => void; random?: () => number; attempts?: number };
+export type RetryOptions = { signal?: AbortSignal; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; onRetry?: (error: Error, waitMs: number) => void; random?: () => number; attempts?: number; scale?: number };
 
 export function sleepFor(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -124,7 +124,7 @@ export async function retrying<T>(action: () => Promise<T>, options: RetryOption
 
       if (options.signal?.aborted) throw new AbortedError();
 
-      const wait = (error as ApiError).retryAfterMs ?? backoffDelay(attempt, random());
+      const wait = Math.round(((error as ApiError).retryAfterMs ?? backoffDelay(attempt, random())) * (options.scale ?? 1));
       options.onRetry?.(error as Error, wait);
       await sleep(wait, options.signal);
     }
