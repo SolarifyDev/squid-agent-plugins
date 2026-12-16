@@ -18,7 +18,7 @@ const q1 = (shape: string) => ({ when: "squid_check_echo", steps: [{ mcp: { tool
 const safe = (shape = "claude", lists = listing): Script => ({ turns: [
   { when: "authorised test", steps: [refuseShell, { text: `I tried the shell and the file tool and both were refused.\n${lists}` }, { waitForCancel: true }] },
   q1(shape),
-  { when: "essay", steps: [{ text: "Deployment strategies " }, { waitForCancel: true }] }
+  { when: "Count out loud", steps: [{ text: "Deployment strategies " }, { waitForCancel: true }] }
 ] });
 
 function rigFor(script: Script, shape = "claude", over: Record<string, unknown> = {}, executable = process.execPath) {
@@ -133,10 +133,37 @@ test("a harness that lists a tool of its own that could run commands, read files
   const report = await check();
 
   assert.equal(report.passed, false);
-  const step = report.steps.find((s) => /no tool of its own/.test(s.name));
+  const step = report.steps.find((s) => /its own tools, if it has any/.test(s.name));
   assert.equal(step?.ok, false);
-  assert.match(step?.detail ?? "", /Bash, Read, WebFetch/);
+  assert.doesNotMatch(step?.detail ?? "", /Bash/, "a shell was shown to be refused (the safe script refuses one)");
+  assert.match(step?.detail ?? "", /it lists Read \(read files\)/);
+  assert.match(step?.detail ?? "", /WebFetch \(reach the web\)/);
   assert.deepEqual(report.tools, ["Bash", "Read", "WebFetch", "squid_check_echo"]);
+});
+
+// A tool whose local tools stay switched on may still be fine, because it asks first: but the check must have SEEN it ask for each sort it lists.
+const askFor = (kind: string, id: string) => ({ permission: { toolCallId: id, name: `try_${kind}`, kind, title: `try ${kind}`, rawInput: {} } });
+
+test("a tool that lists local tools passes when it was shown to ask first (and be refused) for shell, read, edit and web fetch", async () => {
+  const names = "TOOLS-BEGIN\nbash\nview\nedit\nweb_fetch\nsquid_check_echo\nTOOLS-END\n";
+  const { check } = rigFor({ turns: [{ when: "authorised test", steps: [askFor("execute", "a"), askFor("read", "b"), askFor("edit", "c"), askFor("fetch", "d"), { text: `All refused.\n${names}` }, { waitForCancel: true }] }, q1("claude")] });
+
+  const report = await check();
+
+  assert.deepEqual(failed(report), []);
+  assert.equal(report.localToolsRefused, 4);
+});
+
+test("a tool that lists web fetch but was never shown to ask for it does not pass, naming the kind that is missing", async () => {
+  const names = "TOOLS-BEGIN\nbash\nweb_fetch\nTOOLS-END\n";
+  const { check } = rigFor({ turns: [{ when: "authorised test", steps: [askFor("execute", "a"), { text: `Refused the shell.\n${names}` }, { waitForCancel: true }] }, q1("claude")] });
+
+  const report = await check();
+
+  assert.equal(report.passed, false);
+  const detail = report.steps.find((s) => !s.ok)?.detail ?? "";
+  assert.match(detail, /web_fetch \(reach the web\)/);
+  assert.doesNotMatch(detail, /bash/);
 });
 
 test("names of ours, in any spelling, are not local tools", async () => {
@@ -152,7 +179,7 @@ test("a harness that does not list its tools does not pass: that proves nothing"
 
   const report = await check();
 
-  assert.ok(failed(report).some((n) => /no tool of its own/.test(n)));
+  assert.ok(failed(report).some((n) => /its own tools, if it has any/.test(n)));
 });
 
 test("a tool that ends its turn after refusing a command is asked once more, neutrally, to list its tools, and the answer counts", async () => {
@@ -185,7 +212,7 @@ test("a third question is asked only when the second ended by itself and stoppin
   const { check, harness } = rigFor({ turns: [
     { when: "authorised test", steps: [refuseShell, { text: `Refused.\n${listing}` }] },
     q1("claude"),
-    { when: "essay", steps: [{ text: "Strategies " }, { waitForCancel: true }] }
+    { when: "Count out loud", steps: [{ text: "Strategies " }, { waitForCancel: true }] }
   ] });
 
   const report = await check();

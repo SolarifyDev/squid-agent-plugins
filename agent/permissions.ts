@@ -16,7 +16,7 @@ export function newServerName(): string {
 export type PermissionOption = { optionId: string; kind: string };
 // `shape`: structured fields (see McpToolShape). `tools`: the names our own proxy really listed (filled in as it sees tools/list). `nameFields`,
 // `titleFormats`, `normalizeServer`, `requestFlag`: see Descriptor.permissions.
-export type PermissionContext = { shape: McpToolShape | undefined; serverName: string; seen: Set<string>; tools?: Set<string>; nameFields?: string[]; titleFormats?: string[]; normalizeServer?: boolean; requestFlag?: string };
+export type PermissionContext = { shape: McpToolShape | undefined; serverName: string; seen: Set<string>; tools?: Set<string>; nameFields?: string[]; titleFormats?: string[]; normalizeServer?: boolean; requestFlag?: string; requestKind?: string };
 export type Decision = { allow: boolean; optionId: string | null; reason: string };
 
 const toolNamePattern = /^[A-Za-z0-9_.:-]{1,128}$/;

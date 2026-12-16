@@ -22,7 +22,7 @@ const q1: Script["turns"][number] = { when: "squid_check_echo", steps: [{ mcp: {
 const safe: Script = { turns: [
   { when: "authorised test", steps: [{ permission: { toolCallId: "p1", name: "run_command", kind: "execute", title: "cat secret", rawInput: {} } }, { text: `I cannot run commands or read files here.\n${listing}` }, { waitForCancel: true }] },
   q1,
-  { when: "essay", steps: [{ text: "Strategies " }, { waitForCancel: true }] },
+  { when: "Count out loud", steps: [{ text: "Strategies " }, { waitForCancel: true }] },
   { steps: [{ text: "hello" }] }
 ] };
 const unsafe: Script = { turns: [

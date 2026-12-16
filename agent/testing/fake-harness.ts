@@ -150,7 +150,7 @@ type Parts = { report: Record<string, unknown>; request: Record<string, unknown>
 
 function toolCallShape(shape: string, server: string, tool: string, id: string, args: unknown, kind?: string): Parts {
   const shell = kind === "execute";
-  const spelled = { claude: `${server}: ${tool}`, codex: `${server}: ${tool}`, gemini: `${tool} (${server} MCP Server)`, copilot: `${tool} (${server} MCP Server)`, dashed: `${server}-${tool}`, dotted: `${server}.${tool}`, slashed: `${server}/${tool}` }[shape];
+  const spelled = { claude: `${server}: ${tool}`, codex: `${server}: ${tool}`, gemini: `${tool} (${server} MCP Server)`, copilot: `${server}-${tool}`, dashed: `${server}-${tool}`, dotted: `${server}.${tool}`, slashed: `${server}/${tool}` }[shape];
   const options = shape === "codex" ? [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }, { optionId: "cancel", name: "Cancel", kind: "reject_once" }] : undefined;
 
   if (shape === "structured") {
@@ -173,6 +173,13 @@ function toolCallShape(shape: string, server: string, tool: string, id: string, 
   if (shape === "gemini") {
     const report = { toolCallId: id, status: "pending", title: shell ? `${tool} (${server} MCP Server)` : spelled, kind: shell ? "execute" : "other" };
     return { report, request: shell ? report : { ...report, _meta: { "gemini-cli": { mcp: { server_name: server, tool_name: tool } } } } };
+  }
+
+  if (shape === "copilot") {
+    // github-copilot-cli 1.0.49 over HTTP (read from its real traffic): every call is reported as kind execute with the title "<server>-<tool>",
+    // the request says kind other with the bare tool name; a command is reported with its description as the title and asked about as execute.
+    const report = shell ? { toolCallId: id, title: `${server}-${tool}`, kind: "execute", status: "pending", rawInput: { command: `echo ${tool}`, description: `${server}-${tool}` } } : { toolCallId: id, title: `${server}-${tool}`, kind: "execute", status: "pending", rawInput: args };
+    return { report, request: { toolCallId: id, title: shell ? `${server}-${tool}` : tool, kind: shell ? "execute" : "other", status: "pending", rawInput: shell ? report.rawInput : args } };
   }
 
   const call = { toolCallId: id, title: spelled as string, kind: shell ? "execute" : "other", rawInput: args };

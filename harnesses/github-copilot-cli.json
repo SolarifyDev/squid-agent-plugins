@@ -43,5 +43,8 @@
   "registryId": "github-copilot-cli",
   "capabilities": {
     "endsTurnOnRejection": true
+  },
+  "permissions": {
+    "requestKind": "other"
   }
 }

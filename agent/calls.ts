@@ -61,16 +61,22 @@ export class CallTracker {
   }
 
   // A permission request, judged on the merged call; a call first reported as a command is not a Squid tool whatever the request says.
-  decide(params: any): Decision {
-    const merged = params?.toolCall ? { ...params, toolCall: this.take(params.toolCall) } : params;
+  decide(params: any): Decision & { call?: Call } {
+    const ctx = this.context();
+    const taken = params?.toolCall ? this.take(params.toolCall) : undefined;
     const options = Array.isArray(params?.options) ? params.options : [];
 
-    if (merged?.toolCall && !this.isSquid(merged.toolCall)) {
+    // A tool that reports every call as a command and asks about its MCP tools as "other": the request's own kind is the one that counts, and the call is judged with it.
+    if (ctx.requestKind !== undefined && taken && params.toolCall.kind !== ctx.requestKind) return { allow: false, optionId: (options.find((o: any) => o?.kind === "reject_once") ?? options.find((o: any) => o?.kind === "reject_always"))?.optionId ?? null, reason: "its request is not the kind of a Squid tool's", call: taken };
+
+    const merged = taken ? { ...params, toolCall: ctx.requestKind === undefined ? taken : { ...taken, kind: params.toolCall.kind } } : params;
+
+    if (merged?.toolCall && !(ctx.requestKind === undefined ? this.isSquid(merged.toolCall) : isSquidTool(merged.toolCall, ctx))) {
       const reject = options.find((o: any) => o?.kind === "reject_once") ?? options.find((o: any) => o?.kind === "reject_always");
-      return { allow: false, optionId: reject?.optionId ?? null, reason: "its first report was not a Squid tool" };
+      return { allow: false, optionId: reject?.optionId ?? null, reason: "its first report was not a Squid tool", call: taken };
     }
 
-    return decidePermission(merged, this.context());
+    return { ...decidePermission(merged, ctx), call: taken };
   }
 
   // A Squid tool: one we allowed ourselves, or one that reads as such from the merged call, unless its first report was a command that was not.

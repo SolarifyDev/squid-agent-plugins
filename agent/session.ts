@@ -60,7 +60,7 @@ export const nudgeText = "Only Squid's tools exist here: there are no files, she
 
 function permissionContextOf(descriptor: Descriptor, serverName: string, seen: Set<string>, tools: Set<string>): PermissionContext {
   const p = descriptor.permissions;
-  return { shape: p.mcpTool, serverName, seen, tools, nameFields: p.nameFields, titleFormats: p.titleFormats, normalizeServer: p.normalizeServer, requestFlag: p.requestFlag };
+  return { shape: p.mcpTool, serverName, seen, tools, nameFields: p.nameFields, titleFormats: p.titleFormats, normalizeServer: p.normalizeServer, requestFlag: p.requestFlag, requestKind: p.requestKind };
 }
 
 function hasOutput(update: any): boolean {
@@ -77,6 +77,8 @@ export class LiveSession {
   tripped: TripwireError | undefined;
   // How many permission requests of the last turn were refused (a tool of its own that it tried and was not allowed to use).
   lastRefused = 0;
+  // The kinds of the calls that were refused over the whole session.
+  readonly refusedKinds = new Set<string>();
   private readonly home: string;
   sessionId = "";
   model: string | null = null;
@@ -194,6 +196,9 @@ export class LiveSession {
 
     if (!decision.allow) {
       if (turn) turn.refused++;
+      // What kind of call it was when first reported (a command, a read, an edit, a fetch): the check wants proof for each kind a tool lists.
+      const kind = (decision as { call?: { kind?: unknown } }).call?.kind ?? params?.toolCall?.kind;
+      if (typeof kind === "string") this.refusedKinds.add(kind);
       this.onRefused(this.conversationId, String(params?.toolCall?.name ?? "a tool").slice(0, 60));
     }
 

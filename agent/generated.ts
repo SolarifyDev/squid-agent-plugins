@@ -472,6 +472,9 @@ export const harnessSources: unknown[] = [
     "registryId": "github-copilot-cli",
     "capabilities": {
       "endsTurnOnRejection": true
+    },
+    "permissions": {
+      "requestKind": "other"
     }
   },
   {

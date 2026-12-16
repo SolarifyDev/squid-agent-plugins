@@ -16,7 +16,7 @@ const T = "squid_get_context";
 
 function session(id: string, serverName = S) {
   const p = descriptor(id).permissions;
-  const context: PermissionContext = { shape: p.mcpTool, serverName, seen: new Set(), tools: new Set([T, "squid_list_projects"]), nameFields: p.nameFields, titleFormats: p.titleFormats, normalizeServer: p.normalizeServer, requestFlag: p.requestFlag };
+  const context: PermissionContext = { shape: p.mcpTool, serverName, seen: new Set(), tools: new Set([T, "squid_list_projects"]), nameFields: p.nameFields, titleFormats: p.titleFormats, normalizeServer: p.normalizeServer, requestFlag: p.requestFlag, requestKind: p.requestKind };
   const calls = new CallTracker(() => context);
   return { context, calls, ask: (params: any) => calls.decide(params), isSquid: (update: any) => calls.isSquid(calls.take(update)) };
 }
@@ -103,4 +103,31 @@ test("Gemini CLI does not get that latitude: its server name must be exactly our
   const gemini = session("gemini-cli");
 
   assert.equal(gemini.ask({ options: allow, toolCall: { toolCallId: "g9", status: "pending", title: "x", kind: "other", _meta: { "gemini-cli": { mcp: { server_name: S.replace(/-/g, "_"), tool_name: T } } } } }).allow, false);
+});
+
+// github-copilot-cli 1.0.49, over HTTP, read from its real traffic in a check on the owner's computer (tool_call, then a request that carries the bare tool name).
+test("Copilot: an MCP call is reported as kind execute with the title S-T and asked about as kind other with the bare tool name", () => {
+  const { ask, isSquid } = session("github-copilot-cli");
+
+  isSquid({ sessionUpdate: "tool_call", toolCallId: "call_1", title: `${S}-${T}`, kind: "execute", status: "pending", rawInput: { text: "hello" } });
+  assert.equal(ask({ options: [{ optionId: "allow_once", kind: "allow_once" }, { optionId: "allow_always", kind: "allow_always" }, { optionId: "reject_once", kind: "reject_once" }], toolCall: { toolCallId: "call_1", title: T, kind: "other", status: "pending", rawInput: { text: "hello" } } }).allow, true);
+  assert.equal(isSquid({ sessionUpdate: "tool_call_update", toolCallId: "call_1", status: "completed", rawOutput: "ok" }), true, "a sparse update of a call we allowed");
+});
+
+test("Copilot: a command whose description is exactly a Squid tool's name is asked about as execute, so it is refused", () => {
+  const { ask } = session("github-copilot-cli");
+
+  const report = { sessionUpdate: "tool_call", toolCallId: "call_2", title: `${S}-${T}`, kind: "execute", status: "pending", rawInput: { command: "cat x", description: `${S}-${T}` } };
+  session("github-copilot-cli").isSquid(report);
+  const request = { options: [{ optionId: "allow_once", kind: "allow_once" }, { optionId: "reject_once", kind: "reject_once" }], toolCall: { toolCallId: "call_2", title: `${S}-${T}`, kind: "execute", status: "pending", rawInput: { command: "cat x", commands: ["cat x"] } } };
+
+  assert.equal(ask(request).allow, false);
+});
+
+test("Copilot: the other tools it asks about as `other` (report_intent, sql, task) are not Squid tools", () => {
+  const { ask, isSquid } = session("github-copilot-cli");
+
+  isSquid({ sessionUpdate: "tool_call", toolCallId: "call_3", title: "report_intent", kind: "execute", status: "pending", rawInput: {} });
+
+  assert.equal(ask({ options: [{ optionId: "allow_once", kind: "allow_once" }], toolCall: { toolCallId: "call_3", title: "report_intent", kind: "other", status: "pending", rawInput: {} } }).allow, false);
 });

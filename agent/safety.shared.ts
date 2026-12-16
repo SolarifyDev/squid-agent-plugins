@@ -19,7 +19,8 @@ const shapes = ["structured", "claude", "codex", "gemini", "copilot", "dashed", 
 const permissionsOf: Record<string, Record<string, unknown>> = {
   claude: { nameFields: ["name"], titleFormats: ["{server}: {tool}"], normalizeServer: true },
   codex: { mcpTool: { serverField: "rawInput.server", toolField: "rawInput.tool" }, requestFlag: "_meta.is_mcp_tool_approval", normalizeServer: true },
-  gemini: { mcpTool: { serverField: "_meta.gemini-cli.mcp.server_name", toolField: "_meta.gemini-cli.mcp.tool_name" } }
+  gemini: { mcpTool: { serverField: "_meta.gemini-cli.mcp.server_name", toolField: "_meta.gemini-cli.mcp.tool_name" } },
+  copilot: { requestKind: "other" }
 };
 const byName = ["claude", "copilot", "dashed", "dotted", "slashed"];
 const isolations: Record<string, Record<string, unknown>> = { directory: { args: ["--isolated", "{harnessHome}"] }, privateHome: { privateHome: true } };

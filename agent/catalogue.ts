@@ -36,8 +36,9 @@ export type Descriptor = {
   systemPrompt: { kind: "meta"; path: string[] } | { kind: "firstPrompt" };
   // mcpTool: structured fields. nameFields: fields the adapter writes a spelling of "server + tool" in (any kind). titleFormats: titles like "{server}: {tool}"
   // (a title can hold model text, so only for kinds that are not a command, an edit, a delete, a move or a fetch). normalizeServer: the tool rewrites
-  // characters of the server name (compared that way). requestFlag: a field of the permission REQUEST that must be true, so a server's own elicitation is not mistaken for a tool approval.
-  permissions: { mcpTool: McpToolShape | undefined; nameFields: string[]; titleFormats: string[]; normalizeServer: boolean; requestFlag: string | undefined };
+  // characters of the server name (compared that way). requestKind: the kind a permission REQUEST of a Squid tool carries (a tool reports every call as a command
+  // but asks about its MCP tools as "other"); the request's own kind is then the one judged, because the permission type is the adapter's and a call's description is a model's. requestFlag: a field of the permission REQUEST that must be true, so a server's own elicitation is not mistaken for a tool approval.
+  permissions: { mcpTool: McpToolShape | undefined; nameFields: string[]; titleFormats: string[]; normalizeServer: boolean; requestFlag: string | undefined; requestKind: string | undefined };
   tripwire: { allowReadsUnderHome: boolean };
   capabilities: { loadSession: boolean; cancel: boolean; usage: boolean; endsTurnOnRejection: boolean };
   envPass: string[];
@@ -179,7 +180,7 @@ export function parseDescriptor(source: unknown, kind: Kind = "known"): Descript
     localTools: { args: toolArgs, env: toolEnv, files: toolFiles, meta: localTools.meta === undefined ? undefined : object(id, localTools.meta, "localTools.meta"), unswitchable: typeof localTools.unswitchable === "string" ? localTools.unswitchable : undefined },
     signIn,
     systemPrompt: raw.systemPrompt === undefined ? { kind: "firstPrompt" } : parseSystemPrompt(id, raw.systemPrompt),
-    permissions: { mcpTool: mcpTool && { toolName: mcpTool.toolName === undefined ? undefined : text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") }, nameFields: strings(id, permissions.nameFields ?? [], "permissions.nameFields"), titleFormats: titleFormats(id, permissions.titleFormats), normalizeServer: permissions.normalizeServer === true, requestFlag: permissions.requestFlag === undefined ? undefined : text(id, permissions.requestFlag, "permissions.requestFlag") },
+    permissions: { mcpTool: mcpTool && { toolName: mcpTool.toolName === undefined ? undefined : text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") }, nameFields: strings(id, permissions.nameFields ?? [], "permissions.nameFields"), titleFormats: titleFormats(id, permissions.titleFormats), normalizeServer: permissions.normalizeServer === true, requestFlag: permissions.requestFlag === undefined ? undefined : text(id, permissions.requestFlag, "permissions.requestFlag"), requestKind: permissions.requestKind === undefined ? undefined : text(id, permissions.requestKind, "permissions.requestKind") },
     tripwire: { allowReadsUnderHome: tripwire.allowReadsUnderHome === true },
     capabilities: { loadSession: capabilities.loadSession !== false, cancel: capabilities.cancel !== false, usage: capabilities.usage !== false, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
     envPass: strings(id, object(id, raw.env ?? { pass: [] }, "env").pass ?? [], "env.pass"),
