@@ -464,7 +464,7 @@ export const harnessSources: unknown[] = [
         "login"
       ]
     },
-    "mcp": "stdio",
+    "mcp": "http",
     "checked": {
       "status": "live",
       "version": "1.0.49"

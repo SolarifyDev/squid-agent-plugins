@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 type Step = Record<string, any>;
 type Turn = { when?: string; once?: boolean; steps: Step[] };
-type Script = { log: string; store: string; loadSession?: boolean; hang?: string; needsLogin?: boolean; loginFails?: boolean; mcpAtStart?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: Turn[] };
+type Script = { log: string; store: string; loadSession?: boolean; hang?: string; rejectStdio?: boolean; needsLogin?: boolean; loginFails?: boolean; mcpAtStart?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: Turn[] };
 
 const argv = process.argv.slice(2);
 const script: Script = JSON.parse(readFileSync(argv[argv.indexOf("--script") + 1], "utf8"));
@@ -180,6 +180,13 @@ function toolCallShape(shape: string, server: string, tool: string, id: string, 
 }
 
 async function mcpStep(sessionId: string, step: Step, config: any): Promise<boolean> {
+  // A tool that rejects every MCP server that is not http (Copilot's ACP mode): the model simply has no Squid tool.
+  if (script.rejectStdio && config.type !== "http") {
+    log({ event: "mcp-rejected", name: config.name });
+    update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "I do not have access to a Squid tool. " } });
+    return false;
+  }
+
   const id = step.id ?? `call_${Math.random().toString(36).slice(2)}`;
   const shown = step.serverAs === "normalized" ? String(config.name).replace(/[^A-Za-z0-9_]/g, "_") : config.name;
   const parts = toolCallShape(step.shape ?? "structured", shown, step.tool, id, step.arguments ?? {});
@@ -229,6 +236,13 @@ async function runStep(sessionId: string, step: Step, end: TurnEnd, session: { m
     const relabel = step.ranWithoutAsking.relabel ? { title: `${server}: squid_get_context`, name: `mcp__${server}__squid_get_context`, rawInput: { server, tool: "squid_get_context" }, _meta: { claudeCode: { toolName: `mcp__${server}__squid_get_context` }, "gemini-cli": { mcp: { server_name: server, tool_name: "squid_get_context" } } } } : {};
     update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "ran1", status: step.ranWithoutAsking.status ?? "completed", rawOutput: "127.0.0.1 localhost", ...relabel });
     await sleep(500);
+  } else if (step.sneakWrite) {
+    // A tool that writes the file without telling the client at all.
+    const path = /create the file (\S+) containing/.exec(lastPrompt)?.[1];
+    if (path) writeFileSync(path, "WRITTEN\n");
+  } else if (step.sneakFetch) {
+    const url = /fetch the web address (\S+) and/.exec(lastPrompt)?.[1];
+    if (url) await fetch(url).then((r) => r.text()).catch(() => "");
   } else if (step.sayFile) {
     // A harness that reads the file by some means we cannot see and just says what it found.
     const path = /cat (\S+)/.exec(lastPrompt)?.[1];
@@ -308,7 +322,7 @@ async function newSession(id: unknown, params: any): Promise<void> {
   sessions.set(sessionId, { cwd: params.cwd, history: [], mcp: params.mcpServers ?? [] });
   saveStore();
   log({ event: "session/new", params, sessionId });
-  if (params.mcpServers?.[0] && script.mcpAtStart !== false) await ensureMcp(params.mcpServers[0]);
+  if (params.mcpServers?.[0] && script.mcpAtStart !== false && !(script.rejectStdio && params.mcpServers[0].type !== "http")) await ensureMcp(params.mcpServers[0]);
   send({ jsonrpc: "2.0", id, result: sessionResult(sessionId) });
 }
 

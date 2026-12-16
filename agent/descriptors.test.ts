@@ -186,3 +186,8 @@ test("a descriptor hash changes with any change of the descriptor, so a changed 
   assert.notEqual(descriptorHash(a), descriptorHash(b));
   assert.equal(descriptorHash(a), descriptorHash(parseDescriptor(own("h1"), "own")));
 });
+
+test("GitHub Copilot CLI takes only http MCP servers in ACP mode (its log says: Rejecting non-http/sse MCP server), so it is given the loopback HTTP server", () => {
+  assert.equal((descriptors.find((d) => d.id === "github-copilot-cli") as Descriptor).mcp, "http");
+  for (const d of descriptors.filter((x) => x.id !== "github-copilot-cli")) assert.equal(d.mcp, "stdio", d.id);
+});

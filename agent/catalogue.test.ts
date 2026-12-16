@@ -88,8 +88,10 @@ test("an id that could be a path or command is refused", () => {
   for (const id of ["../x", "a b", "A", "", "x/y"]) assert.throws(() => parseDescriptor(variant((d) => (d.id = id))), /id/);
 });
 
-test("only stdio MCP is supported", () => {
-  assert.throws(() => parseDescriptor(variant((d) => (d.mcp = "http"))), /mcp/);
+test("MCP goes over stdio (the default) or http; nothing else", () => {
+  assert.equal(parseDescriptor(variant((d) => (d.mcp = "http"))).mcp, "http");
+  assert.equal(parseDescriptor(variant((d) => delete d.mcp)).mcp, "stdio");
+  assert.throws(() => parseDescriptor(variant((d) => (d.mcp = "sse"))), /mcp/);
 });
 
 test("the catalogue refuses two descriptors with one id", () => {

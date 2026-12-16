@@ -282,3 +282,21 @@ test("disconnect removes the keychain link of a harness's private home and leave
   assert.equal(existsSync(join(dataDir, "harness")), false);
   assert.equal(readFileSync(join(real, "Library", "Keychains", "login.keychain-db"), "utf8"), "kept");
 });
+
+test("at run time a harness uses the transport its check recorded", async (t) => {
+  const { squid, deps, dataDir } = await setup(t);
+  const descriptor = deps.catalogue.get("fake") as Descriptor;
+  new CheckStore(dataDir).pass(descriptor, { version: "9.9.9" }, false, { transport: "http" });
+
+  const stop = new AbortController();
+  const done = connectCommand({ command: "connect", server: squid.url, code: pairingCode }, deps, stop.signal);
+  done.catch(() => {});
+  await squid.until(() => squid.announced.length > 0, "the announcement");
+  const run = squid.enqueue();
+  await squid.until(() => squid.record(run.id).finishes.length > 0, "the finish");
+  stop.abort();
+  await done;
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "completed");
+  assert.equal(JSON.parse(readFileSync(join(dataDir, "checks.json"), "utf8")).fake.transport, "http");
+});

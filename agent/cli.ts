@@ -240,7 +240,7 @@ async function work(deps: CliDeps, server: Server, token: string, name: string, 
   sweepWorkdirs(deps.dataDir);
 
   const api = new SquidApi({ server: server.base, token, version: deps.version });
-  const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`) });
+  const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, transportFor: (descriptor) => new CheckStore(deps.dataDir).get(descriptor.id)?.transport ?? descriptor.mcp, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`) });
   const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action) => offerAction(deps, descriptor, action), invalidateCheck: (descriptor) => new CheckStore(deps.dataDir).invalidate(descriptor.id), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
 
   try {
@@ -357,7 +357,7 @@ async function runCheckFlow(deps: CliDeps, descriptor: Descriptor, installed: De
   store.attempted(descriptor.id);
 
   const report = await runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, cancelCeilingMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 8, cancelWaitMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 6, progress: (text) => deps.out.say(`  ${text}`) });
-  if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, localToolsRefused: report.localToolsRefused, questions: report.questions });
+  if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, localToolsRefused: report.localToolsRefused, questions: report.questions, transport: report.transport });
 
   deps.out.say(report.passed ? `${descriptor.displayName} passed the safety check and can answer in Squid.` : `${descriptor.displayName} did NOT pass the safety check, so it will not answer in Squid on this computer: ${report.steps.filter((s) => !s.ok).map((s) => s.name).join("; ")}.`);
   return report.passed;

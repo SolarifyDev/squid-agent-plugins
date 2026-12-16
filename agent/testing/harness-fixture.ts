@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, dirname, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type Script = { loadSession?: boolean; hang?: string; needsLogin?: boolean; loginFails?: boolean; mcpAtStart?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: { when?: string; once?: boolean; steps: Record<string, unknown>[] }[] };
+export type Script = { loadSession?: boolean; hang?: string; rejectStdio?: boolean; needsLogin?: boolean; loginFails?: boolean; mcpAtStart?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: { when?: string; once?: boolean; steps: Record<string, unknown>[] }[] };
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const fakeHarnessPath = join(here, "fake-harness.ts");
