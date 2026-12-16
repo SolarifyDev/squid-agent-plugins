@@ -24,7 +24,7 @@ export type Descriptor = {
   envPass: string[];
 };
 
-export type Detected = { id: string; displayName: string; ready: boolean; version: string | null; problem: string | null; executable: string | null };
+export type Detected = { id: string; displayName: string; ready: boolean; version: string | null; problem: string | null; executable: string | null; needsSignIn?: boolean };
 export type Catalogue = { get: (id: string) => Descriptor | undefined; all: () => Descriptor[] };
 
 const idPattern = /^[a-z][a-z0-9-]{0,39}$/;
@@ -135,6 +135,14 @@ export function launchSpec(descriptor: Descriptor, executable: string, harnessHo
   const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome);
 
   return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args].map(fill), env: Object.fromEntries(Object.entries(descriptor.isolation.env).map(([name, value]) => [name, fill(value)])) };
+}
+
+// The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none.
+export function signInSpec(descriptor: Descriptor, executable: string, harnessHome: string): { command: string; args: string[]; env: Record<string, string> } | undefined {
+  if (!descriptor.signIn) return undefined;
+
+  const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome);
+  return { command: executable, args: descriptor.signIn.args.map(fill), env: Object.fromEntries(Object.entries(descriptor.isolation.env).map(([name, value]) => [name, fill(value)])) };
 }
 
 // The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.

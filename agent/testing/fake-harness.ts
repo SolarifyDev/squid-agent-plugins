@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 type Step = Record<string, any>;
 type Turn = { when?: string; once?: boolean; steps: Step[] };
-type Script = { log: string; store: string; loadSession?: boolean; hang?: string; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: Turn[] };
+type Script = { log: string; store: string; loadSession?: boolean; hang?: string; needsLogin?: boolean; loginFails?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: Turn[] };
 
 const argv = process.argv.slice(2);
 const script: Script = JSON.parse(readFileSync(argv[argv.indexOf("--script") + 1], "utf8"));
@@ -39,6 +39,17 @@ function saveStore(): void {
 
 function loadStore(): Record<string, any> {
   return existsSync(storePath()) ? JSON.parse(readFileSync(storePath(), "utf8")) : {};
+}
+
+const homeArg = argv.includes("--isolated") ? argv[argv.indexOf("--isolated") + 1] : undefined;
+const signedIn = () => !script.needsLogin || (homeArg !== undefined && existsSync(join(homeArg, "signed-in")));
+
+// The harness's own sign-in command: records that it ran (with its environment) and marks the directory signed in.
+if (argv.includes("--login")) {
+  const home = argv[argv.indexOf("--login") + 1];
+  log({ event: "login", home, argv, env: process.env });
+  if (!script.loginFails) writeFileSync(join(home, "signed-in"), "1");
+  process.exit(script.loginFails ? 1 : 0);
 }
 
 if (script.ignoreTerm) process.on("SIGTERM", () => {});
@@ -176,7 +187,7 @@ async function prompt(id: unknown, params: any): Promise<void> {
 const sessionResult = (sessionId: string) => ({ sessionId, models: { availableModels: [{ modelId: "fake-model-high", name: "Fake" }], currentModelId: "fake-model-high" }, modes: { currentModeId: "default", availableModes: [] } });
 
 function newSession(id: unknown, params: any): void {
-  if (script.authError) return send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Authentication required" } });
+  if (script.authError || !signedIn()) return send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Authentication required" } });
   if (script.failNew) return send({ jsonrpc: "2.0", id, error: script.failNew });
 
   const sessionId = `sess-${Math.random().toString(16).slice(2, 10)}`;

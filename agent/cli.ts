@@ -6,17 +6,21 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { UsageError, writePrivateFile } from "../bridge/forwarding.ts";
 import { SquidApi, ApiError, RunnerRevokedError, CertificateError, assertSafeTls, isLocalHost, parseServer, type Server } from "./api.ts";
-import { detectHarness, type Catalogue } from "./catalogue.ts";
+import { detectHarness, signInSpec, type Catalogue, type Descriptor } from "./catalogue.ts";
 import { TokenChannel } from "./channel.ts";
 import { Runner } from "./runner.ts";
 import { HarnessSessions } from "./session.ts";
 import { SessionStore } from "./store.ts";
+import { probeHarness, notSignedInProblem } from "./probe.ts";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline/promises";
+import { harnessEnvironment } from "./env.ts";
 import { createTokenStore, type TokenStore } from "./secrets.ts";
-import { sweepWorkdirs, workRoot } from "./workdir.ts";
+import { harnessHomeOf, sweepWorkdirs, workRoot } from "./workdir.ts";
 import type { Out } from "./ui.ts";
 import type { Settings } from "./worker.ts";
 
-export type Parsed = { command: "connect" | "status" | "disconnect" | "help" | "version"; server?: string; code?: string; name?: string; dataDir?: string };
+export type Parsed = { command: "connect" | "status" | "disconnect" | "sign-in" | "help" | "version"; server?: string; code?: string; name?: string; dataDir?: string; harness?: string };
 export type CliDeps = {
   out: Out;
   dataDir: string;
@@ -28,6 +32,12 @@ export type CliDeps = {
   proxy: { command: string; args: string[] };
   tokenStore: TokenStore;
   settings?: Partial<Settings>;
+  // Whether a person is at the keyboard (stdin and stdout are a terminal), how to ask them, and where the sign-in command's terminal goes.
+  interactive?: boolean;
+  ask?: (question: string) => Promise<string>;
+  signInStdio?: "inherit" | "ignore";
+  startMs?: number;
+  killGraceMs?: number;
 };
 type Config = { server: string; runnerId: string; name: string };
 
@@ -35,6 +45,7 @@ export const usage = `squid-agent: lets the AI tool on this computer answer in S
 
 Usage:
   squid-agent connect --server <address> [--code XXXX-XXXX]   pair (with a code from Squid) and start answering; Ctrl-C stops
+  squid-agent sign-in [harness]                                sign the AI tool in once, for Squid only (it opens the tool's own sign-in)
   squid-agent status                                           show what this computer is connected to
   squid-agent disconnect                                       forget this computer's connection (then remove it in Squid too)
   squid-agent --version
@@ -61,13 +72,13 @@ export function parseCli(argv: string[]): Parsed {
   if (values.version) return { command: "version" };
 
   const command = positionals[0];
-  if (!["connect", "status", "disconnect", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
+  if (!["connect", "status", "disconnect", "sign-in", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
 
   const code = values.code?.toUpperCase();
   if (code !== undefined && !codePattern.test(code)) throw new UsageError("the pairing code looks like ABCD-1234; make a new one in Squid under Settings, My computer");
   if (command === "connect" && !values.server) throw new UsageError(`connect needs --server <address>, for example --server https://squid.example.com\n\n${usage}`);
 
-  return { command: command as Parsed["command"], server: values.server, code, name: values.name, dataDir: values["data-dir"] };
+  return { command: command as Parsed["command"], server: values.server, code, name: values.name, dataDir: values["data-dir"], harness: positionals[1] };
 }
 
 export function defaultDataDir(platform: string, env: Record<string, string | undefined>, home: string = homedir()): string {
@@ -76,8 +87,18 @@ export function defaultDataDir(platform: string, env: Record<string, string | un
   return join(env.XDG_DATA_HOME || join(home, ".local", "share"), "squid-agent");
 }
 
+async function askOnTerminal(question: string): Promise<string> {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await terminal.question(question);
+  } finally {
+    terminal.close();
+  }
+}
+
 export function defaultDeps(out: Out, dataDir: string, catalogue: Catalogue, version: string, proxy: CliDeps["proxy"]): CliDeps {
-  return { out, dataDir, catalogue, env: process.env, platform: `${process.platform}-${process.arch}`, hostname: osHostname(), version, proxy, tokenStore: createTokenStore({ dataDir }) };
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  return { out, dataDir, catalogue, interactive, ask: askOnTerminal, env: process.env, platform: `${process.platform}-${process.arch}`, hostname: osHostname(), version, proxy, tokenStore: createTokenStore({ dataDir }) };
 }
 
 // ── Files ────────────────────────────────────────────────────────────
@@ -186,13 +207,64 @@ async function work(deps: CliDeps, server: Server, token: string, name: string, 
 
   const api = new SquidApi({ server: server.base, token, version: deps.version });
   const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`) });
-  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, onRevoked: () => forgetConnection(deps, server.base) });
+  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onSignInNeeded: (descriptor) => offerSignIn(deps, descriptor), onRevoked: () => forgetConnection(deps, server.base) });
 
   try {
     return (await runner.run(signal)) === "revoked" ? 1 : 0;
   } finally {
     rmSync(workRoot(deps.dataDir), { recursive: true, force: true });
   }
+}
+
+// ── sign-in ──────────────────────────────────────────────────────────
+
+const probeFor = (deps: CliDeps) => (descriptor: Descriptor, executable: string) => probeHarness({ dataDir: deps.dataDir, env: () => deps.env, startMs: deps.startMs, killGraceMs: deps.killGraceMs }, descriptor, executable);
+
+function pickHarness(deps: CliDeps, id: string | undefined): Descriptor {
+  const all = deps.catalogue.all();
+  const found = id === undefined ? (all.length === 1 ? all[0] : undefined) : deps.catalogue.get(id);
+
+  if (!found) throw new UsageError(id === undefined ? `name the harness to sign in: ${all.map((d) => d.id).join(", ")}` : `there is no harness "${id}" here; the choices are ${all.map((d) => d.id).join(", ")}`);
+  return found;
+}
+
+// Runs the harness's own sign-in command with this terminal attached and the same short environment; the person finishes it in their browser.
+// The runner never sees what they enter and reads no credential file; afterwards it only looks whether the harness is ready.
+async function runSignIn(deps: CliDeps, descriptor: Descriptor): Promise<boolean> {
+  const { out } = deps;
+  const installed = await detectHarness(descriptor, deps.env);
+  if (!installed.ready || !installed.executable) return out.say(`${descriptor.displayName} cannot be signed in: ${installed.problem}`), false;
+
+  const spec = signInSpec(descriptor, installed.executable, harnessHomeOf(deps.dataDir, descriptor.id));
+  if (!spec) return out.say(`${descriptor.displayName} has no sign-in command here; sign in with the tool itself.`), false;
+
+  out.say(`This is ${descriptor.displayName}'s own sign-in, kept apart from your normal settings (none of your own MCP servers, plugins or always-allow rules apply in Squid conversations); it is needed once.`);
+  const code = await new Promise<number | null>((resolve) => {
+    const child = spawn(spec.command, spec.args, { stdio: deps.signInStdio ?? "inherit", env: { ...harnessEnvironment(deps.env, descriptor.envPass), ...spec.env }, windowsHide: false });
+    child.on("error", () => resolve(null));
+    child.on("close", (exit) => resolve(exit));
+  });
+
+  if (code !== 0) return out.say(`The sign-in did not finish (${code === null ? "it could not be started" : `exit ${code}`}). Run \`squid-agent sign-in ${descriptor.id}\` to try again.`), false;
+
+  const probe = await probeFor(deps)(descriptor, installed.executable);
+  out.say(probe.ok ? `Ready: ${descriptor.displayName}${installed.version ? ` ${installed.version}` : ""}` : `Not ready yet: ${descriptor.displayName} (${probe.signedOut ? notSignedInProblem : probe.message})`);
+  return probe.ok;
+}
+
+export async function signInCommand(args: Parsed, deps: CliDeps): Promise<number> {
+  mkdirSync(deps.dataDir, { recursive: true, mode: 0o700 });
+  return (await runSignIn(deps, pickHarness(deps, args.harness))) ? 0 : 1;
+}
+
+// At the start of `connect`: at a terminal the person is asked; otherwise they are told the command and the runner carries on.
+async function offerSignIn(deps: CliDeps, descriptor: Descriptor): Promise<void> {
+  const need = `${descriptor.displayName} needs to sign in once for Squid.`;
+  if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: squid-agent sign-in ${descriptor.id}`);
+
+  const answer = (await deps.ask(`${need} Open its sign-in now? [Y/n] `)).trim().toLowerCase();
+  if (answer === "" || answer.startsWith("y")) await runSignIn(deps, descriptor);
+  else deps.out.say(`Skipped. Run later: squid-agent sign-in ${descriptor.id}`);
 }
 
 // ── status ───────────────────────────────────────────────────────────
@@ -205,10 +277,18 @@ export async function statusCommand(_args: Parsed, deps: CliDeps): Promise<numbe
   out.say(`Server: ${config.server}`);
   out.say(`Computer: ${config.name}`);
 
-  const found = await Promise.all(deps.catalogue.all().map((d) => detectHarness(d, deps.env)));
+  const found = await Promise.all(deps.catalogue.all().map((d) => detectAndProbe(deps, d)));
   for (const harness of found) out.say(harness.ready ? `Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}` : `Not ready: ${harness.displayName} (${harness.problem})`);
 
   return askServer(deps, config, found);
+}
+
+async function detectAndProbe(deps: CliDeps, descriptor: Descriptor): Promise<Awaited<ReturnType<typeof detectHarness>>> {
+  const installed = await detectHarness(descriptor, deps.env);
+  if (!installed.ready || !installed.executable) return installed;
+
+  const probe = await probeFor(deps)(descriptor, installed.executable);
+  return probe.ok ? installed : { ...installed, ready: false, needsSignIn: probe.signedOut, problem: probe.signedOut ? notSignedInProblem : `Could not start: ${probe.message}` };
 }
 
 async function askServer(deps: CliDeps, config: Config, found: Awaited<ReturnType<typeof detectHarness>>[]): Promise<number> {

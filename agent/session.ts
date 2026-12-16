@@ -7,10 +7,8 @@ import { AcpClient, AcpError, AcpExitError } from "./acp.ts";
 import { launchSpec, systemPromptParams, type Catalogue, type Descriptor } from "./catalogue.ts";
 import { harnessEnvironment } from "./env.ts";
 import { decidePermission, isSquidTool, newServerName, type PermissionContext } from "./permissions.ts";
-import { assertGuid, createWorkdir, removeWorkdir } from "./workdir.ts";
+import { assertGuid, createWorkdir, harnessHomeOf, removeWorkdir } from "./workdir.ts";
 import { AbortedError } from "./api.ts";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 import type { Credentials, Link, TokenChannel } from "./channel.ts";
 import type { SessionStore } from "./store.ts";
 
@@ -259,9 +257,7 @@ export class HarnessSessions {
   // The harness's own settings directory: one per harness under the runner's data folder, private, kept between runs
   // (session/load needs what is in it) and removed by `disconnect`.
   harnessHome(descriptor: Descriptor): string {
-    const home = join(this.deps.dataDir, "harness", descriptor.id);
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    return home;
+    return harnessHomeOf(this.deps.dataDir, descriptor.id);
   }
 
   // Opening and closing one conversation's session never overlap: a closing session removes its folder, and that must not be a new session's.

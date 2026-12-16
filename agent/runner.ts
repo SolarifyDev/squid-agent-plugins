@@ -4,6 +4,7 @@
 import { SquidApi, RunnerRevokedError, AbortedError, retrying, type Harness, type Me } from "./api.ts";
 import { detectHarness, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
 import { RunWorker, Connectivity, defaultSettings, type Settings } from "./worker.ts";
+import { notSignedInProblem, type ProbeResult } from "./probe.ts";
 import type { HarnessSessions } from "./session.ts";
 import type { Out } from "./ui.ts";
 
@@ -21,6 +22,10 @@ export type RunnerDeps = {
   onRevoked?: () => void | Promise<void>;
   // Runs `detect` for tests that do not want the real version commands.
   detect?: (descriptor: Descriptor) => Promise<Detected>;
+  // Opens the harness once in its isolated directory to see whether it is signed in (no prompt, no Squid).
+  probe: (descriptor: Descriptor, executable: string) => Promise<ProbeResult>;
+  // A harness that is installed but signed out: the person may be offered the sign-in here (interactive terminal) or told how.
+  onSignInNeeded?: (descriptor: Descriptor) => Promise<void>;
 };
 
 export type RunnerResult = "stopped" | "revoked";
@@ -81,16 +86,22 @@ export class Runner {
 
     this.checkProtocol(me);
     this.banner(me);
+    await this.offerSignIn(stop);
 
     const watch = watchForSleep({ now: this.deps.now ?? Date.now, intervalMs: this.settings.wakeCheckMs, gapMs: this.settings.wakeGapMs, onWake: () => this.onWake() });
-    const presence = setInterval(() => void this.refreshAndAnnounce(), this.settings.presenceMs);
-    presence.unref?.();
+    let presence: NodeJS.Timeout | undefined;
+    const schedule = () => {
+      // Often while a harness waits for its sign-in (it may be done from another terminal), rarely otherwise.
+      presence = setTimeout(() => void this.refreshAndAnnounce().finally(() => !stop.aborted && schedule()), this.signedOut.length > 0 ? this.settings.signInRecheckMs : this.settings.presenceMs);
+      presence.unref?.();
+    };
+    schedule();
 
     try {
       await this.loop(stop);
     } finally {
       watch.stop();
-      clearInterval(presence);
+      clearTimeout(presence);
       await this.shutdown();
     }
 
@@ -100,17 +111,46 @@ export class Runner {
   // ── Presence ───────────────────────────────────────────────────────
 
   private async refreshHarnesses(): Promise<void> {
-    const found = await Promise.all(this.deps.catalogue.all().map((descriptor) => this.detect(descriptor, true)));
+    const found = await Promise.all(this.deps.catalogue.all().map((descriptor) => this.assess(descriptor)));
     this.detected = new Map(found.map((f) => [f.id, f]));
   }
 
-  private async detect(descriptor: Descriptor, fresh = false): Promise<Detected> {
-    const cached = this.detected.get(descriptor.id);
-    if (cached?.ready && !fresh) return cached;
+  // Installed (cheap, every time) and, when it is not already known to be ready, signed in too (opens the harness once).
+  private async assess(descriptor: Descriptor): Promise<Detected> {
+    const installed = await (this.deps.detect ?? ((d) => detectHarness(d, this.deps.env())))(descriptor);
+    const known = this.detected.get(descriptor.id);
 
-    const found = await (this.deps.detect ?? ((d) => detectHarness(d, this.deps.env())))(descriptor);
+    if (!installed.ready || !installed.executable) return installed;
+    if (known?.ready) return { ...installed, ready: true };
+
+    const probe = await this.deps.probe(descriptor, installed.executable);
+    if (probe.ok) return installed;
+
+    return { ...installed, ready: false, needsSignIn: probe.signedOut, problem: probe.signedOut ? notSignedInProblem : `Could not start: ${probe.message}` };
+  }
+
+  // A run asks for a harness that is not ready: look again first, it may have been signed in since.
+  private async detect(descriptor: Descriptor): Promise<Detected> {
+    const cached = this.detected.get(descriptor.id);
+    if (cached?.ready) return cached;
+
+    const found = await this.assess(descriptor);
     this.detected.set(descriptor.id, found);
     return found;
+  }
+
+  // A run ended because the harness is signed out: from now on it is not ready, and Squid is told.
+  private markSignedOut(descriptor: Descriptor): void {
+    const known = this.detected.get(descriptor.id);
+    if (!known || known.needsSignIn) return;
+
+    this.detected.set(descriptor.id, { ...known, ready: false, needsSignIn: true, problem: notSignedInProblem });
+    this.deps.out.event(`${descriptor.displayName} is signed out for Squid. Run \`squid-agent sign-in ${descriptor.id}\` on this computer.`);
+    void this.announce(this.halt).catch(() => {});
+  }
+
+  private get signedOut(): Descriptor[] {
+    return this.deps.catalogue.all().filter((d) => this.detected.get(d.id)?.needsSignIn);
   }
 
   private body() {
@@ -132,6 +172,15 @@ export class Runner {
       await this.markRevoked();
       return undefined;
     }
+  }
+
+  // Once, at the start: each signed-out harness is offered its sign-in (or the command is printed); afterwards the readiness is checked again.
+  private async offerSignIn(stop: AbortSignal): Promise<void> {
+    const waiting = this.signedOut;
+    if (waiting.length === 0 || !this.deps.onSignInNeeded) return;
+
+    for (const descriptor of waiting) if (!stop.aborted) await this.deps.onSignInNeeded(descriptor);
+    await this.refreshAndAnnounce();
   }
 
   private async refreshAndAnnounce(): Promise<void> {
@@ -220,7 +269,7 @@ export class Runner {
     if (after) await this.waitHeartbeating(run, after.done);
     if (this.revoked || this.workers.get(run.id) !== entry) return;
 
-    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
+    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), onSignedOut: (descriptor) => this.markSignedOut(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
     await entry.worker.execute();
   }
 

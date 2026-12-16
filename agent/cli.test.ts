@@ -38,7 +38,7 @@ const shown = (out: { lines: string[] }) => out.lines.join("\n");
 // ── Reading the command line ─────────────────────────────────────────
 
 test("connect needs --server; a code must look like XXXX-XXXX", () => {
-  assert.deepEqual(parseCli(["connect", "--server", "https://s.example.com", "--code", "ABCD-1234"]), { command: "connect", server: "https://s.example.com", code: "ABCD-1234", name: undefined, dataDir: undefined });
+  assert.deepEqual(parseCli(["connect", "--server", "https://s.example.com", "--code", "ABCD-1234"]), { command: "connect", server: "https://s.example.com", code: "ABCD-1234", name: undefined, dataDir: undefined, harness: undefined });
   assert.throws(() => parseCli(["connect"]), /--server/);
   assert.throws(() => parseCli(["connect", "--server", "https://s", "--code", "nope"]), /code/i);
   assert.equal(parseCli(["connect", "--server", "https://s", "--code", "abcd-1234"]).code, "ABCD-1234");

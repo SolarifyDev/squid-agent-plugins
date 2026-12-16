@@ -293,7 +293,7 @@ test("a harness that is not signed in fails the run with HarnessNotSignedIn and 
   await wait(30);
 
   assert.equal(squid.record(run.id).finishes[0].error.kind, "HarnessNotSignedIn");
-  assert.ok(runner.out.lines.some((l) => /sign in/.test(l)));
+  assert.ok(runner.out.lines.some((l) => /squid-agent sign-in/.test(l)));
 });
 
 test("a harness that reports its limit is HarnessLimitReached", async (t) => {
@@ -657,8 +657,8 @@ test("each conversation's folder is removed when its session is closed", async (
 
 // ── Isolation and the sign-in hint (item 1) ──────────────────────────
 
-test("a harness that looks signed out in its own directory is told exactly how to sign in there", async (t) => {
-  const { squid, launch, finished, dir } = await makeRig(t, { authError: true, turns: [] });
+test("a run that ends signed out tells Squid, in under 200 characters, which command to run on the computer", async (t) => {
+  const { squid, launch, finished } = await makeRig(t, { authError: true, turns: [] });
   await launch();
   const run = squid.enqueue();
 
@@ -666,8 +666,8 @@ test("a harness that looks signed out in its own directory is told exactly how t
   const error = squid.record(run.id).finishes[0].error;
 
   assert.equal(error.kind, "HarnessNotSignedIn");
-  assert.ok(error.message.includes(`--login --home ${join(dir, "harness", "fake")}`), error.message);
-  assert.ok(error.message.length <= 480);
+  assert.equal(error.message, "Not signed in for Squid yet. Run `squid-agent sign-in fake` on that computer");
+  assert.ok(error.message.length < 200);
 });
 
 test("the person's own sign-in file is never copied into the harness's directory", async (t) => {

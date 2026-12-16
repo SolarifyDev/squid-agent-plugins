@@ -7,12 +7,12 @@ import { classifyFailure, stopReasonOutcome, type ErrorKind, type Failure, type 
 import { TextBatcher } from "./batcher.ts";
 import { assertGuid } from "./workdir.ts";
 import { shortId, type Out } from "./ui.ts";
-import { signInHint, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
+import { type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
 import type { HarnessSessions, LiveSession, TurnResult } from "./session.ts";
 
-export type Settings = { pollSeconds: number; heartbeatMs: number; maxRuns: number; presenceMs: number; batchMs: number; batchChars: number; cancelGraceMs: number; wakeCheckMs: number; wakeGapMs: number; backoffScale: number; toolFlushMs: number };
+export type Settings = { pollSeconds: number; heartbeatMs: number; maxRuns: number; presenceMs: number; batchMs: number; batchChars: number; cancelGraceMs: number; wakeCheckMs: number; wakeGapMs: number; backoffScale: number; toolFlushMs: number; signInRecheckMs: number };
 
-export const defaultSettings: Settings = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000 };
+export const defaultSettings: Settings = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000, signInRecheckMs: 30_000 };
 
 export class RunRejected extends Error {
   readonly kind: ErrorKind;
@@ -57,6 +57,7 @@ export type WorkerDeps = {
   settings: Settings;
   link: Connectivity;
   detect: (descriptor: Descriptor) => Promise<Detected>;
+  onSignedOut: (descriptor: Descriptor) => void;
   halt: AbortSignal;
   abandon: AbortSignal;
   onRevoked: () => void;
@@ -80,8 +81,12 @@ export function buildPrompt(run: WorkRun, descriptor: Descriptor, how: "new" | "
   return `${parts.join("\n\n")}\n\nNow the person writes:\n${run.input.text}`;
 }
 
+export function signInSentence(descriptor: Descriptor): string {
+  return `Not signed in for Squid yet. Run \`squid-agent sign-in ${descriptor.id}\` on that computer`;
+}
+
 const hints: Partial<Record<ErrorKind, string>> = {
-  HarnessNotSignedIn: "Open the tool on this computer, sign in, then ask again.",
+  HarnessNotSignedIn: "Run `squid-agent sign-in` on this computer, then ask again.",
   HarnessLimitReached: "The tool's own usage limit was reached; try again later.",
   HarnessUnavailable: "Check that the tool is installed and works from a terminal."
 };
@@ -161,6 +166,7 @@ export class RunWorker {
     if (!descriptor) throw new RunRejected("HarnessUnavailable", `This computer has no "${String(run.harness).slice(0, 40)}" harness set up`);
 
     const detected = await this.deps.detect(descriptor);
+    if (detected.needsSignIn) throw new RunRejected("HarnessNotSignedIn", signInSentence(descriptor));
     if (!detected.ready || !detected.executable) throw new RunRejected("HarnessUnavailable", detected.problem ?? `${descriptor.displayName} is not ready`);
 
     return { descriptor, detected, executable: detected.executable };
@@ -191,10 +197,12 @@ export class RunWorker {
     return { ...stopReasonOutcome(turn.stopReason), usage: turn.usage };
   }
 
-  // A harness that looks signed out in its private directory is told how to sign in there (it may be signed in elsewhere, for the person's own use).
+  // A harness that is signed out in its private directory (it may be signed in elsewhere, for the person's own use) says what to run; the server keeps only 200 characters.
   private withHint(failure: Failure): Failure {
-    const command = this.plan && failure.kind === "HarnessNotSignedIn" ? signInHint(this.plan.descriptor, this.deps.sessions.harnessHome(this.plan.descriptor)) : undefined;
-    return command ? { kind: failure.kind, message: `${failure.message}. Sign in for the runner's own settings with: ${command}`.slice(0, 480) } : failure;
+    if (!this.plan || failure.kind !== "HarnessNotSignedIn") return failure;
+
+    this.deps.onSignedOut(this.plan.descriptor);
+    return { kind: failure.kind, message: signInSentence(this.plan.descriptor) };
   }
 
   // The session goes back to the pool exactly once; after that this worker never touches it again, so a late answer cannot cancel the conversation's next run.

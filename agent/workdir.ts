@@ -12,6 +12,14 @@ export function assertGuid(what: string, value: unknown): string {
   return value.toLowerCase();
 }
 
+// The harness's own settings directory: one per harness under the runner's data folder, private, kept between runs
+// (session/load needs what is in it, and so does its sign-in) and removed by `disconnect`.
+export function harnessHomeOf(dataDir: string, harnessId: string): string {
+  const home = join(dataDir, "harness", harnessId);
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  return home;
+}
+
 export function workRoot(dataDir: string): string {
   return join(dataDir, "work");
 }

@@ -9,6 +9,7 @@ import * as n_node_child_process from "node:child_process";
 import * as n_node_net from "node:net";
 import * as n_node_crypto from "node:crypto";
 import * as n_node_util from "node:util";
+import * as n_node_readline_promises from "node:readline/promises";
 
 const m_bridge_forwarding_ts = (() => {
 const { statSync, writeFileSync, mkdirSync, chmodSync } = n_node_fs;
@@ -508,7 +509,7 @@ const { harnessEnvironment } = m_agent_env_ts;
                     
   
 
-                                                                                                                                                      
+                                                                                                                                                                             
                                                                                                  
 
 const idPattern = /^[a-z][a-z0-9-]{0,39}$/;
@@ -621,6 +622,14 @@ function launchSpec(descriptor            , executable        , harnessHome     
   return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args].map(fill), env: Object.fromEntries(Object.entries(descriptor.isolation.env).map(([name, value]) => [name, fill(value)])) };
 }
 
+// The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none.
+function signInSpec(descriptor            , executable        , harnessHome        )                                                                               {
+  if (!descriptor.signIn) return undefined;
+
+  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome);
+  return { command: executable, args: descriptor.signIn.args.map(fill), env: Object.fromEntries(Object.entries(descriptor.isolation.env).map(([name, value]) => [name, fill(value)])) };
+}
+
 // The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.
 function signInHint(descriptor            , harnessHome        )                     {
   if (!descriptor.signIn) return undefined;
@@ -698,7 +707,7 @@ async function detectHarness(descriptor            , envSource                  
   return { ...base, executable, ready: true, version: descriptor.detect.versionPattern.exec(output)?.[1] ?? null, problem: null };
 }
 
-return { parseDescriptor, buildCatalogue, launchSpec, signInHint, systemPromptParams, resolveExecutable, detectHarness };
+return { parseDescriptor, buildCatalogue, launchSpec, signInSpec, signInHint, systemPromptParams, resolveExecutable, detectHarness };
 })();
 
 const m_agent_channel_ts = (() => {
@@ -1079,6 +1088,14 @@ function assertGuid(what        , value         )         {
   return value.toLowerCase();
 }
 
+// The harness's own settings directory: one per harness under the runner's data folder, private, kept between runs
+// (session/load needs what is in it, and so does its sign-in) and removed by `disconnect`.
+function harnessHomeOf(dataDir        , harnessId        )         {
+  const home = join(dataDir, "harness", harnessId);
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  return home;
+}
+
 function workRoot(dataDir        )         {
   return join(dataDir, "work");
 }
@@ -1115,7 +1132,7 @@ function sweepWorkdirs(dataDir        )       {
   mkdirSync(workRoot(dataDir), { recursive: true, mode: 0o700 });
 }
 
-return { assertGuid, workRoot, workdirPath, createWorkdir, removeWorkdir, sweepWorkdirs };
+return { assertGuid, harnessHomeOf, workRoot, workdirPath, createWorkdir, removeWorkdir, sweepWorkdirs };
 })();
 
 const m_agent_session_ts = (() => {
@@ -1123,10 +1140,8 @@ const { AcpClient, AcpError, AcpExitError } = m_agent_acp_ts;
 const { launchSpec, systemPromptParams,                                 } = m_agent_catalogue_ts;
 const { harnessEnvironment } = m_agent_env_ts;
 const { decidePermission, isSquidTool, newServerName,                        } = m_agent_permissions_ts;
-const { assertGuid, createWorkdir, removeWorkdir } = m_agent_workdir_ts;
+const { assertGuid, createWorkdir, harnessHomeOf, removeWorkdir } = m_agent_workdir_ts;
 const { AbortedError } = m_agent_api_ts;
-const { mkdirSync } = n_node_fs;
-const { join } = n_node_path;
 // One harness process and one ACP session per conversation.
 // A session starts with the descriptor's own settings (rule 1), an environment from the allow list (rule 5) and a fresh empty folder (rule 6);
 // it answers the harness's permission requests with the policy (rules 2 and 3) and nudges an empty turn once after a rejection (rule 4).
@@ -1136,10 +1151,8 @@ const { join } = n_node_path;
                                                                                                  
                                               
                                                                                                         
-                                                                        
+                                                                                       
                                         
-                                    
-                                 
                                                                     
                                                
 
@@ -1388,9 +1401,7 @@ class HarnessSessions {
   // The harness's own settings directory: one per harness under the runner's data folder, private, kept between runs
   // (session/load needs what is in it) and removed by `disconnect`.
   harnessHome(descriptor            )         {
-    const home = join(this.deps.dataDir, "harness", descriptor.id);
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    return home;
+    return harnessHomeOf(this.deps.dataDir, descriptor.id);
   }
 
   // Opening and closing one conversation's session never overlap: a closing session removes its folder, and that must not be a new session's.
@@ -1732,7 +1743,7 @@ const { classifyFailure, stopReasonOutcome,                                     
 const { TextBatcher } = m_agent_batcher_ts;
 const { assertGuid } = m_agent_workdir_ts;
 const { shortId,          } = m_agent_ui_ts;
-const { signInHint,                                                } = m_agent_catalogue_ts;
+const {                                                } = m_agent_catalogue_ts;
 // One run, from the moment Squid hands it over to its finish call: check it, open the harness session, give the harness the person's message,
 // send its text back in small batches, answer Cancelling and Lost, report how it ended. Squid learns of tool calls and approvals from its own /mcp,
 // so the runner reports text and the way the turn ended, and nothing else of substance.
@@ -1742,12 +1753,12 @@ const { signInHint,                                                } = m_agent_c
                                            
                                           
                                             
-                                                                                            
+                                                                                
                                                                              
 
-                                                                                                                                                                                                                                                        
+                                                                                                                                                                                                                                                                                 
 
-const defaultSettings           = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000 };
+const defaultSettings           = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000, signInRecheckMs: 30_000 };
 
 class RunRejected extends Error {
            kind           ;
@@ -1792,6 +1803,7 @@ class Connectivity {
                      
                      
                                                         
+                                                
                     
                        
                         
@@ -1815,8 +1827,12 @@ function buildPrompt(run         , descriptor            , how                  
   return `${parts.join("\n\n")}\n\nNow the person writes:\n${run.input.text}`;
 }
 
+function signInSentence(descriptor            )         {
+  return `Not signed in for Squid yet. Run \`squid-agent sign-in ${descriptor.id}\` on that computer`;
+}
+
 const hints                                     = {
-  HarnessNotSignedIn: "Open the tool on this computer, sign in, then ask again.",
+  HarnessNotSignedIn: "Run `squid-agent sign-in` on this computer, then ask again.",
   HarnessLimitReached: "The tool's own usage limit was reached; try again later.",
   HarnessUnavailable: "Check that the tool is installed and works from a terminal."
 };
@@ -1896,6 +1912,7 @@ class RunWorker {
     if (!descriptor) throw new RunRejected("HarnessUnavailable", `This computer has no "${String(run.harness).slice(0, 40)}" harness set up`);
 
     const detected = await this.deps.detect(descriptor);
+    if (detected.needsSignIn) throw new RunRejected("HarnessNotSignedIn", signInSentence(descriptor));
     if (!detected.ready || !detected.executable) throw new RunRejected("HarnessUnavailable", detected.problem ?? `${descriptor.displayName} is not ready`);
 
     return { descriptor, detected, executable: detected.executable };
@@ -1926,10 +1943,12 @@ class RunWorker {
     return { ...stopReasonOutcome(turn.stopReason), usage: turn.usage };
   }
 
-  // A harness that looks signed out in its private directory is told how to sign in there (it may be signed in elsewhere, for the person's own use).
+  // A harness that is signed out in its private directory (it may be signed in elsewhere, for the person's own use) says what to run; the server keeps only 200 characters.
           withHint(failure         )          {
-    const command = this.plan && failure.kind === "HarnessNotSignedIn" ? signInHint(this.plan.descriptor, this.deps.sessions.harnessHome(this.plan.descriptor)) : undefined;
-    return command ? { kind: failure.kind, message: `${failure.message}. Sign in for the runner's own settings with: ${command}`.slice(0, 480) } : failure;
+    if (!this.plan || failure.kind !== "HarnessNotSignedIn") return failure;
+
+    this.deps.onSignedOut(this.plan.descriptor);
+    return { kind: failure.kind, message: signInSentence(this.plan.descriptor) };
   }
 
   // The session goes back to the pool exactly once; after that this worker never touches it again, so a late answer cannot cancel the conversation's next run.
@@ -2099,19 +2118,79 @@ class RunWorker {
   }
 }
 
-return { defaultSettings, RunRejected, Connectivity, buildPrompt, RunWorker };
+return { defaultSettings, RunRejected, Connectivity, buildPrompt, signInSentence, RunWorker };
+})();
+
+const m_agent_probe_ts = (() => {
+const { mkdirSync, mkdtempSync, rmSync } = n_node_fs;
+const { join } = n_node_path;
+const { AcpClient } = m_agent_acp_ts;
+const { launchSpec,                 } = m_agent_catalogue_ts;
+const { harnessEnvironment } = m_agent_env_ts;
+const { classifyFailure } = m_agent_failures_ts;
+const { StartTimeoutError } = m_agent_session_ts;
+const { harnessHomeOf } = m_agent_workdir_ts;
+// Is a harness ready to answer? Installed is not enough: it must also be signed in, in the runner's own isolated settings directory.
+// The check starts the harness there, opens one session and stops it: no prompt is sent and Squid is not involved.
+
+                                                         
+                                 
+                                     
+                                                             
+                                              
+                                                
+                                                 
+                                             
+
+                                                                                            
+                                                                                                                                      
+
+const notSignedInProblem = "Not signed in for Squid yet";
+
+async function probeHarness(options              , descriptor            , executable        )                       {
+  mkdirSync(join(options.dataDir, "probe"), { recursive: true, mode: 0o700 });
+  const dir = mkdtempSync(join(options.dataDir, "probe", "p-"));
+  const spec = launchSpec(descriptor, executable, harnessHomeOf(options.dataDir, descriptor.id));
+  const env = { ...harnessEnvironment(options.env(), descriptor.envPass), ...spec.env };
+  const startMs = options.startMs ?? StartTimeoutError.defaultMs;
+  const acp = new AcpClient({ command: spec.command, args: spec.args, env, cwd: dir, killGraceMs: options.killGraceMs }, { onNotification: () => {}, onRequest: async () => ({}) });
+  let timer                            ;
+
+  try {
+    const opening = (async () => {
+      await acp.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "squid-agent", version: "0.1.0" } });
+      await acp.request("session/new", { cwd: dir, mcpServers: [] });
+    })();
+    opening.catch(() => {});
+
+    await Promise.race([opening, new Promise       ((_, reject) => (timer = setTimeout(() => reject(new StartTimeoutError(startMs)), startMs)))]);
+    return { ok: true };
+  } catch (error) {
+    const failure = classifyFailure(error, acp.stderrSince(0));
+    return { ok: false, signedOut: failure.kind === "HarnessNotSignedIn", message: failure.message };
+  } finally {
+    clearTimeout(timer);
+    acp.kill();
+    await Promise.race([acp.exited, new Promise((resolve) => setTimeout(resolve, 8000).unref?.())]);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+return { notSignedInProblem, probeHarness };
 })();
 
 const m_agent_runner_ts = (() => {
 const { SquidApi, RunnerRevokedError, AbortedError, retrying,                       } = m_agent_api_ts;
 const { detectHarness,                                                } = m_agent_catalogue_ts;
 const { RunWorker, Connectivity, defaultSettings,               } = m_agent_worker_ts;
+const { notSignedInProblem,                  } = m_agent_probe_ts;
 // The runner's main loop: announce this computer and its harnesses, long-poll for work, run up to three runs at once,
 // notice when the computer has slept, and stop cleanly (cancel running work, close harnesses, remove folders).
 
                                                                                                        
                                                                                                
                                                                                       
+                                                                  
                                                     
                                    
 
@@ -2129,6 +2208,10 @@ const protocolVersion = 1;
                                          
                                                                         
                                                          
+                                                                                                           
+                                                                              
+                                                                                                                               
+                                                             
   
 
                                                  
@@ -2189,16 +2272,22 @@ class Runner {
 
     this.checkProtocol(me);
     this.banner(me);
+    await this.offerSignIn(stop);
 
     const watch = watchForSleep({ now: this.deps.now ?? Date.now, intervalMs: this.settings.wakeCheckMs, gapMs: this.settings.wakeGapMs, onWake: () => this.onWake() });
-    const presence = setInterval(() => void this.refreshAndAnnounce(), this.settings.presenceMs);
-    presence.unref?.();
+    let presence                            ;
+    const schedule = () => {
+      // Often while a harness waits for its sign-in (it may be done from another terminal), rarely otherwise.
+      presence = setTimeout(() => void this.refreshAndAnnounce().finally(() => !stop.aborted && schedule()), this.signedOut.length > 0 ? this.settings.signInRecheckMs : this.settings.presenceMs);
+      presence.unref?.();
+    };
+    schedule();
 
     try {
       await this.loop(stop);
     } finally {
       watch.stop();
-      clearInterval(presence);
+      clearTimeout(presence);
       await this.shutdown();
     }
 
@@ -2208,17 +2297,46 @@ class Runner {
   // ── Presence ───────────────────────────────────────────────────────
 
           async refreshHarnesses()                {
-    const found = await Promise.all(this.deps.catalogue.all().map((descriptor) => this.detect(descriptor, true)));
+    const found = await Promise.all(this.deps.catalogue.all().map((descriptor) => this.assess(descriptor)));
     this.detected = new Map(found.map((f) => [f.id, f]));
   }
 
-          async detect(descriptor            , fresh = false)                    {
-    const cached = this.detected.get(descriptor.id);
-    if (cached?.ready && !fresh) return cached;
+  // Installed (cheap, every time) and, when it is not already known to be ready, signed in too (opens the harness once).
+          async assess(descriptor            )                    {
+    const installed = await (this.deps.detect ?? ((d) => detectHarness(d, this.deps.env())))(descriptor);
+    const known = this.detected.get(descriptor.id);
 
-    const found = await (this.deps.detect ?? ((d) => detectHarness(d, this.deps.env())))(descriptor);
+    if (!installed.ready || !installed.executable) return installed;
+    if (known?.ready) return { ...installed, ready: true };
+
+    const probe = await this.deps.probe(descriptor, installed.executable);
+    if (probe.ok) return installed;
+
+    return { ...installed, ready: false, needsSignIn: probe.signedOut, problem: probe.signedOut ? notSignedInProblem : `Could not start: ${probe.message}` };
+  }
+
+  // A run asks for a harness that is not ready: look again first, it may have been signed in since.
+          async detect(descriptor            )                    {
+    const cached = this.detected.get(descriptor.id);
+    if (cached?.ready) return cached;
+
+    const found = await this.assess(descriptor);
     this.detected.set(descriptor.id, found);
     return found;
+  }
+
+  // A run ended because the harness is signed out: from now on it is not ready, and Squid is told.
+          markSignedOut(descriptor            )       {
+    const known = this.detected.get(descriptor.id);
+    if (!known || known.needsSignIn) return;
+
+    this.detected.set(descriptor.id, { ...known, ready: false, needsSignIn: true, problem: notSignedInProblem });
+    this.deps.out.event(`${descriptor.displayName} is signed out for Squid. Run \`squid-agent sign-in ${descriptor.id}\` on this computer.`);
+    void this.announce(this.halt).catch(() => {});
+  }
+
+          get signedOut()               {
+    return this.deps.catalogue.all().filter((d) => this.detected.get(d.id)?.needsSignIn);
   }
 
           body() {
@@ -2240,6 +2358,15 @@ class Runner {
       await this.markRevoked();
       return undefined;
     }
+  }
+
+  // Once, at the start: each signed-out harness is offered its sign-in (or the command is printed); afterwards the readiness is checked again.
+          async offerSignIn(stop             )                {
+    const waiting = this.signedOut;
+    if (waiting.length === 0 || !this.deps.onSignInNeeded) return;
+
+    for (const descriptor of waiting) if (!stop.aborted) await this.deps.onSignInNeeded(descriptor);
+    await this.refreshAndAnnounce();
   }
 
           async refreshAndAnnounce()                {
@@ -2328,7 +2455,7 @@ class Runner {
     if (after) await this.waitHeartbeating(run, after.done);
     if (this.revoked || this.workers.get(run.id) !== entry) return;
 
-    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
+    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), onSignedOut: (descriptor) => this.markSignedOut(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
     await entry.worker.execute();
   }
 
@@ -2675,13 +2802,17 @@ const { join } = n_node_path;
 const { parseArgs } = n_node_util;
 const { UsageError, writePrivateFile } = m_bridge_forwarding_ts;
 const { SquidApi, ApiError, RunnerRevokedError, CertificateError, assertSafeTls, isLocalHost, parseServer,             } = m_agent_api_ts;
-const { detectHarness,                } = m_agent_catalogue_ts;
+const { detectHarness, signInSpec,                                 } = m_agent_catalogue_ts;
 const { TokenChannel } = m_agent_channel_ts;
 const { Runner } = m_agent_runner_ts;
 const { HarnessSessions } = m_agent_session_ts;
 const { SessionStore } = m_agent_store_ts;
+const { probeHarness, notSignedInProblem } = m_agent_probe_ts;
+const { spawn } = n_node_child_process;
+const { createInterface } = n_node_readline_promises;
+const { harnessEnvironment } = m_agent_env_ts;
 const { createTokenStore,                 } = m_agent_secrets_ts;
-const { sweepWorkdirs, workRoot } = m_agent_workdir_ts;
+const { harnessHomeOf, sweepWorkdirs, workRoot } = m_agent_workdir_ts;
 // The commands a person types: `connect`, `status`, `disconnect`.
 
                                                                                      
@@ -2690,17 +2821,21 @@ const { sweepWorkdirs, workRoot } = m_agent_workdir_ts;
                                       
                                                                        
                                                                                                                                           
-                                                               
+                                                                                            
                                             
                                      
                                                
                                           
+                                                              
+                                           
+                                                         
+                                              
                                                                  
-                                                       
+                                                                      
                                    
                                             
 
-                                                                                                                                                            
+                                                                                                                                                                                          
                        
            
                   
@@ -2712,6 +2847,12 @@ const { sweepWorkdirs, workRoot } = m_agent_workdir_ts;
                                              
                          
                                
+                                                                                                                                           
+                        
+                                              
+                                     
+                   
+                       
   
                                                                  
 
@@ -2719,6 +2860,7 @@ const usage = `squid-agent: lets the AI tool on this computer answer in Squid.
 
 Usage:
   squid-agent connect --server <address> [--code XXXX-XXXX]   pair (with a code from Squid) and start answering; Ctrl-C stops
+  squid-agent sign-in [harness]                                sign the AI tool in once, for Squid only (it opens the tool's own sign-in)
   squid-agent status                                           show what this computer is connected to
   squid-agent disconnect                                       forget this computer's connection (then remove it in Squid too)
   squid-agent --version
@@ -2745,13 +2887,13 @@ function parseCli(argv          )         {
   if (values.version) return { command: "version" };
 
   const command = positionals[0];
-  if (!["connect", "status", "disconnect", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
+  if (!["connect", "status", "disconnect", "sign-in", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
 
   const code = values.code?.toUpperCase();
   if (code !== undefined && !codePattern.test(code)) throw new UsageError("the pairing code looks like ABCD-1234; make a new one in Squid under Settings, My computer");
   if (command === "connect" && !values.server) throw new UsageError(`connect needs --server <address>, for example --server https://squid.example.com\n\n${usage}`);
 
-  return { command: command                     , server: values.server, code, name: values.name, dataDir: values["data-dir"] };
+  return { command: command                     , server: values.server, code, name: values.name, dataDir: values["data-dir"], harness: positionals[1] };
 }
 
 function defaultDataDir(platform        , env                                    , home         = homedir())         {
@@ -2760,8 +2902,18 @@ function defaultDataDir(platform        , env                                   
   return join(env.XDG_DATA_HOME || join(home, ".local", "share"), "squid-agent");
 }
 
+async function askOnTerminal(question        )                  {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await terminal.question(question);
+  } finally {
+    terminal.close();
+  }
+}
+
 function defaultDeps(out     , dataDir        , catalogue           , version        , proxy                  )          {
-  return { out, dataDir, catalogue, env: process.env, platform: `${process.platform}-${process.arch}`, hostname: osHostname(), version, proxy, tokenStore: createTokenStore({ dataDir }) };
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  return { out, dataDir, catalogue, interactive, ask: askOnTerminal, env: process.env, platform: `${process.platform}-${process.arch}`, hostname: osHostname(), version, proxy, tokenStore: createTokenStore({ dataDir }) };
 }
 
 // ── Files ────────────────────────────────────────────────────────────
@@ -2870,13 +3022,64 @@ async function work(deps         , server        , token        , name        , 
 
   const api = new SquidApi({ server: server.base, token, version: deps.version });
   const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`) });
-  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, onRevoked: () => forgetConnection(deps, server.base) });
+  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onSignInNeeded: (descriptor) => offerSignIn(deps, descriptor), onRevoked: () => forgetConnection(deps, server.base) });
 
   try {
     return (await runner.run(signal)) === "revoked" ? 1 : 0;
   } finally {
     rmSync(workRoot(deps.dataDir), { recursive: true, force: true });
   }
+}
+
+// ── sign-in ──────────────────────────────────────────────────────────
+
+const probeFor = (deps         ) => (descriptor            , executable        ) => probeHarness({ dataDir: deps.dataDir, env: () => deps.env, startMs: deps.startMs, killGraceMs: deps.killGraceMs }, descriptor, executable);
+
+function pickHarness(deps         , id                    )             {
+  const all = deps.catalogue.all();
+  const found = id === undefined ? (all.length === 1 ? all[0] : undefined) : deps.catalogue.get(id);
+
+  if (!found) throw new UsageError(id === undefined ? `name the harness to sign in: ${all.map((d) => d.id).join(", ")}` : `there is no harness "${id}" here; the choices are ${all.map((d) => d.id).join(", ")}`);
+  return found;
+}
+
+// Runs the harness's own sign-in command with this terminal attached and the same short environment; the person finishes it in their browser.
+// The runner never sees what they enter and reads no credential file; afterwards it only looks whether the harness is ready.
+async function runSignIn(deps         , descriptor            )                   {
+  const { out } = deps;
+  const installed = await detectHarness(descriptor, deps.env);
+  if (!installed.ready || !installed.executable) return out.say(`${descriptor.displayName} cannot be signed in: ${installed.problem}`), false;
+
+  const spec = signInSpec(descriptor, installed.executable, harnessHomeOf(deps.dataDir, descriptor.id));
+  if (!spec) return out.say(`${descriptor.displayName} has no sign-in command here; sign in with the tool itself.`), false;
+
+  out.say(`This is ${descriptor.displayName}'s own sign-in, kept apart from your normal settings (none of your own MCP servers, plugins or always-allow rules apply in Squid conversations); it is needed once.`);
+  const code = await new Promise               ((resolve) => {
+    const child = spawn(spec.command, spec.args, { stdio: deps.signInStdio ?? "inherit", env: { ...harnessEnvironment(deps.env, descriptor.envPass), ...spec.env }, windowsHide: false });
+    child.on("error", () => resolve(null));
+    child.on("close", (exit) => resolve(exit));
+  });
+
+  if (code !== 0) return out.say(`The sign-in did not finish (${code === null ? "it could not be started" : `exit ${code}`}). Run \`squid-agent sign-in ${descriptor.id}\` to try again.`), false;
+
+  const probe = await probeFor(deps)(descriptor, installed.executable);
+  out.say(probe.ok ? `Ready: ${descriptor.displayName}${installed.version ? ` ${installed.version}` : ""}` : `Not ready yet: ${descriptor.displayName} (${probe.signedOut ? notSignedInProblem : probe.message})`);
+  return probe.ok;
+}
+
+async function signInCommand(args        , deps         )                  {
+  mkdirSync(deps.dataDir, { recursive: true, mode: 0o700 });
+  return (await runSignIn(deps, pickHarness(deps, args.harness))) ? 0 : 1;
+}
+
+// At the start of `connect`: at a terminal the person is asked; otherwise they are told the command and the runner carries on.
+async function offerSignIn(deps         , descriptor            )                {
+  const need = `${descriptor.displayName} needs to sign in once for Squid.`;
+  if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: squid-agent sign-in ${descriptor.id}`);
+
+  const answer = (await deps.ask(`${need} Open its sign-in now? [Y/n] `)).trim().toLowerCase();
+  if (answer === "" || answer.startsWith("y")) await runSignIn(deps, descriptor);
+  else deps.out.say(`Skipped. Run later: squid-agent sign-in ${descriptor.id}`);
 }
 
 // ── status ───────────────────────────────────────────────────────────
@@ -2889,10 +3092,18 @@ async function statusCommand(_args        , deps         )                  {
   out.say(`Server: ${config.server}`);
   out.say(`Computer: ${config.name}`);
 
-  const found = await Promise.all(deps.catalogue.all().map((d) => detectHarness(d, deps.env)));
+  const found = await Promise.all(deps.catalogue.all().map((d) => detectAndProbe(deps, d)));
   for (const harness of found) out.say(harness.ready ? `Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}` : `Not ready: ${harness.displayName} (${harness.problem})`);
 
   return askServer(deps, config, found);
+}
+
+async function detectAndProbe(deps         , descriptor            )                                                     {
+  const installed = await detectHarness(descriptor, deps.env);
+  if (!installed.ready || !installed.executable) return installed;
+
+  const probe = await probeFor(deps)(descriptor, installed.executable);
+  return probe.ok ? installed : { ...installed, ready: false, needsSignIn: probe.signedOut, problem: probe.signedOut ? notSignedInProblem : `Could not start: ${probe.message}` };
 }
 
 async function askServer(deps         , config        , found                                             )                  {
@@ -2930,7 +3141,7 @@ async function disconnectCommand(_args        , deps         )                  
   return 0;
 }
 
-return { usage, parseCli, defaultDataDir, defaultDeps, acquireLock, connectCommand, statusCommand, disconnectCommand };
+return { usage, parseCli, defaultDataDir, defaultDeps, acquireLock, connectCommand, signInCommand, statusCommand, disconnectCommand };
 })();
 
 const m_agent_generated_ts = (() => {
@@ -3143,7 +3354,7 @@ return { withoutElicitation, runProxy };
 
 const m_agent_main_ts = (() => {
 const { UsageError } = m_bridge_forwarding_ts;
-const { parseCli, connectCommand, statusCommand, disconnectCommand, defaultDataDir, defaultDeps, usage } = m_agent_cli_ts;
+const { parseCli, connectCommand, statusCommand, disconnectCommand, signInCommand, defaultDataDir, defaultDeps, usage } = m_agent_cli_ts;
 const { buildCatalogue } = m_agent_catalogue_ts;
 const { harnessSources, runnerVersion } = m_agent_generated_ts;
 const { runProxy } = m_agent_proxy_ts;
@@ -3153,7 +3364,7 @@ const { ApiError, CertificateError } = m_agent_api_ts;
 // squid-agent: lets a person's own AI harness answer in Squid. See `squid-agent --help`.
 
                                                      
-                                                                                                                          
+                                                                                                                                         
                                                 
                                                                
                                       
@@ -3194,6 +3405,7 @@ async function run(argv          )                  {
 
   if (args.command === "status") return statusCommand(args, deps);
   if (args.command === "disconnect") return disconnectCommand(args, deps);
+  if (args.command === "sign-in") return signInCommand(args, deps);
 
   return connectCommand(args, deps, stopSignal(out));
 }
