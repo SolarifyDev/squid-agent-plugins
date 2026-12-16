@@ -20,6 +20,8 @@ export type Hooks = {
   describeFailure: (error: unknown) => string;
   redact: (text: string) => string;
   diagnostic: (text: string) => void;
+  // A message the server sent that must not reach the harness (returns true when it handled it).
+  intercept?: (message: Message) => boolean;
 };
 
 export const serverError = -32000;
@@ -139,8 +141,10 @@ export async function forward(hooks: Hooks, session: Session, message: Reply): P
 
   const emit = (reply: Reply) => {
     rememberProtocolVersion(session, message, reply);
-    messagesOf(reply).forEach((m) => pending.delete(m.id as JsonRpcId));
-    writeMessage(reply);
+    const kept = messagesOf(reply).filter((m) => !hooks.intercept?.(m));
+
+    kept.forEach((m) => pending.delete(m.id as JsonRpcId));
+    if (kept.length > 0) writeMessage(Array.isArray(reply) ? kept : kept[0]);
   };
 
   try {

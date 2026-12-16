@@ -34,6 +34,8 @@ export class FakeSquid {
   runnerToken = `sqr_${randomUUID().replaceAll("-", "")}`;
   runnerId = randomUUID();
   mcpHandler: (call: McpCall, record: RunRecord | undefined) => Json | undefined = () => undefined;
+  // Server-initiated messages sent in front of the answer, as an SSE stream, for a request.
+  mcpBefore: (body: any) => Json[] = () => [];
   private server!: Server;
   private sockets = new Set<Socket>();
   url = "";
@@ -212,11 +214,14 @@ export class FakeSquid {
     this.mcp.push({ headers: req.headers, body });
 
     if (!record || record.status === "Lost") return this.error(res, 401, "Unauthorized");
-    if (body.id === undefined) return void res.writeHead(202).end();
+    if (body.id === undefined || body.method === undefined) return void res.writeHead(202).end();
 
     const custom = this.mcpHandler({ headers: req.headers, body }, record);
-    const result = custom ?? this.defaultMcp(body);
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+    const answer = { jsonrpc: "2.0", id: body.id, result: custom ?? this.defaultMcp(body) };
+    const before = this.mcpBefore(body);
+    if (before.length === 0) return void res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(answer));
+
+    res.writeHead(200, { "Content-Type": "text/event-stream" }).end([...before, answer].map((m) => `event: message\ndata: ${JSON.stringify(m)}\n\n`).join(""));
   }
 
   private defaultMcp(body: any): Json {
