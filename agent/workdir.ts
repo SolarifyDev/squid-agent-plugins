@@ -28,7 +28,7 @@ function removeIfPresent(path: string): void {
   }
 
   // rmSync never follows a symlink it is asked to remove; it removes the link itself.
-  rmSync(path, { recursive: true, force: true });
+  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 export function createWorkdir(dataDir: string, conversationId: string): string {

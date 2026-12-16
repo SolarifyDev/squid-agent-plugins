@@ -962,12 +962,12 @@ class AcpClient {
   }
 }
 
-// The harness's whole process tree: the group on macOS and Linux, taskkill /T on Windows. Errors mean it is already gone.
+// The harness's whole process tree: the group on macOS and Linux, taskkill /T /F on Windows (without /F it cannot stop a process that has no window). Errors mean it is already gone.
 function signalTree(child              , signal                       )       {
   if (child.pid === undefined) return;
 
   try {
-    if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", ...(signal === "SIGKILL" ? ["/F"] : [])], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+    if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => {});
     else process.kill(-child.pid, signal);
   } catch {
     // Already gone.
@@ -1095,7 +1095,7 @@ function removeIfPresent(path        )       {
   }
 
   // rmSync never follows a symlink it is asked to remove; it removes the link itself.
-  rmSync(path, { recursive: true, force: true });
+  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 function createWorkdir(dataDir        , conversationId        )         {
