@@ -293,7 +293,7 @@ test("a harness that is not signed in fails the run with HarnessNotSignedIn and 
   await wait(30);
 
   assert.equal(squid.record(run.id).finishes[0].error.kind, "HarnessNotSignedIn");
-  assert.ok(runner.out.lines.some((l) => /squid-agent sign-in/.test(l)));
+  assert.ok(runner.out.lines.some((l) => /npx github:SolarifyDev\/squid-agent-plugins sign-in/.test(l)));
 });
 
 test("a harness that reports its limit is HarnessLimitReached", async (t) => {
@@ -666,7 +666,7 @@ test("a run that ends signed out tells Squid, in under 200 characters, which com
   const error = squid.record(run.id).finishes[0].error;
 
   assert.equal(error.kind, "HarnessNotSignedIn");
-  assert.equal(error.message, "Not signed in for Squid yet. Run `squid-agent sign-in fake` on that computer");
+  assert.equal(error.message, "Not signed in for Squid yet. Run `npx github:SolarifyDev/squid-agent-plugins sign-in fake` on that computer");
   assert.ok(error.message.length < 200);
 });
 

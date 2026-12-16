@@ -4,6 +4,7 @@
 import { SquidApi, RunnerRevokedError, AbortedError, retrying, type Harness, type Me } from "./api.ts";
 import { detectHarness, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
 import { RunWorker, Connectivity, defaultSettings, type Settings } from "./worker.ts";
+import { runCommand } from "./command.ts";
 import { notSignedInProblem, type ProbeResult } from "./probe.ts";
 import type { HarnessSessions } from "./session.ts";
 import type { Out } from "./ui.ts";
@@ -145,7 +146,7 @@ export class Runner {
     if (!known || known.needsSignIn) return;
 
     this.detected.set(descriptor.id, { ...known, ready: false, needsSignIn: true, problem: notSignedInProblem });
-    this.deps.out.event(`${descriptor.displayName} is signed out for Squid. Run \`squid-agent sign-in ${descriptor.id}\` on this computer.`);
+    this.deps.out.event(`${descriptor.displayName} is signed out for Squid. Run \`${runCommand} sign-in ${descriptor.id}\` on this computer.`);
     void this.announce(this.halt).catch(() => {});
   }
 

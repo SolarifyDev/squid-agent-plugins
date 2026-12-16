@@ -15,6 +15,7 @@ import { probeHarness, notSignedInProblem } from "./probe.ts";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { harnessEnvironment } from "./env.ts";
+import { runCommand } from "./command.ts";
 import { createTokenStore, type TokenStore } from "./secrets.ts";
 import { harnessHomeOf, sweepWorkdirs, workRoot } from "./workdir.ts";
 import type { Out } from "./ui.ts";
@@ -44,11 +45,15 @@ type Config = { server: string; runnerId: string; name: string };
 export const usage = `squid-agent: lets the AI tool on this computer answer in Squid.
 
 Usage:
-  squid-agent connect --server <address> [--code XXXX-XXXX]   pair (with a code from Squid) and start answering; Ctrl-C stops
-  squid-agent sign-in [harness]                                sign the AI tool in once, for Squid only (it opens the tool's own sign-in)
-  squid-agent status                                           show what this computer is connected to
-  squid-agent disconnect                                       forget this computer's connection (then remove it in Squid too)
-  squid-agent --version
+  ${runCommand} connect --server <address> [--code XXXX-XXXX]
+      pair (with a code from Squid) and start answering; Ctrl-C stops
+  ${runCommand} sign-in [harness]
+      sign the AI tool in once, for Squid only (it opens the tool's own sign-in)
+  ${runCommand} status
+      show what this computer is connected to
+  ${runCommand} disconnect
+      forget this computer's connection (then remove it in Squid too)
+  ${runCommand} --version
 
 Options:
   --name <text>       the name this computer shows in Squid (default: its host name)
@@ -173,7 +178,7 @@ async function pair(deps: CliDeps, server: Server, code: string, name: string): 
 async function storedToken(deps: CliDeps, server: Server): Promise<string> {
   const config = loadConfig(deps.dataDir);
   if (!config) throw new UsageError(`this computer is not paired yet; make a pairing code in Squid (Settings, My computer) and run again with --code XXXX-XXXX`);
-  if (config.server !== server.base) throw new UsageError(`this computer is paired with ${config.server}, not ${server.base}. Run \`squid-agent disconnect\` first to pair with another server.`);
+  if (config.server !== server.base) throw new UsageError(`this computer is paired with ${config.server}, not ${server.base}. Run \`${runCommand} disconnect\` first to pair with another server.`);
 
   const stored = await deps.tokenStore.load(server.base);
   if (!stored) throw new UsageError("the stored token for this computer is missing; make a new pairing code in Squid and run again with --code XXXX-XXXX");
@@ -245,7 +250,7 @@ async function runSignIn(deps: CliDeps, descriptor: Descriptor): Promise<boolean
     child.on("close", (exit) => resolve(exit));
   });
 
-  if (code !== 0) return out.say(`The sign-in did not finish (${code === null ? "it could not be started" : `exit ${code}`}). Run \`squid-agent sign-in ${descriptor.id}\` to try again.`), false;
+  if (code !== 0) return out.say(`The sign-in did not finish (${code === null ? "it could not be started" : `exit ${code}`}). Run \`${runCommand} sign-in ${descriptor.id}\` to try again.`), false;
 
   const probe = await probeFor(deps)(descriptor, installed.executable);
   out.say(probe.ok ? `Ready: ${descriptor.displayName}${installed.version ? ` ${installed.version}` : ""}` : `Not ready yet: ${descriptor.displayName} (${probe.signedOut ? notSignedInProblem : probe.message})`);
@@ -260,11 +265,11 @@ export async function signInCommand(args: Parsed, deps: CliDeps): Promise<number
 // At the start of `connect`: at a terminal the person is asked; otherwise they are told the command and the runner carries on.
 async function offerSignIn(deps: CliDeps, descriptor: Descriptor): Promise<void> {
   const need = `${descriptor.displayName} needs to sign in once for Squid.`;
-  if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: squid-agent sign-in ${descriptor.id}`);
+  if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: ${runCommand} sign-in ${descriptor.id}`);
 
   const answer = (await deps.ask(`${need} Open its sign-in now? [Y/n] `)).trim().toLowerCase();
   if (answer === "" || answer.startsWith("y")) await runSignIn(deps, descriptor);
-  else deps.out.say(`Skipped. Run later: squid-agent sign-in ${descriptor.id}`);
+  else deps.out.say(`Skipped. Run later: ${runCommand} sign-in ${descriptor.id}`);
 }
 
 // ── status ───────────────────────────────────────────────────────────
@@ -272,7 +277,7 @@ async function offerSignIn(deps: CliDeps, descriptor: Descriptor): Promise<void>
 export async function statusCommand(_args: Parsed, deps: CliDeps): Promise<number> {
   const { out } = deps;
   const config = loadConfig(deps.dataDir);
-  if (!config) return out.say("Not connected. Make a pairing code in Squid (Settings, My computer) and run `squid-agent connect --server <address> --code XXXX-XXXX`."), 1;
+  if (!config) return out.say("Not connected. Make a pairing code in Squid (Settings, My computer) and run `" + runCommand + " connect --server <address> --code XXXX-XXXX`."), 1;
 
   out.say(`Server: ${config.server}`);
   out.say(`Computer: ${config.name}`);

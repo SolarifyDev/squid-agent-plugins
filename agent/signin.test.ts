@@ -2,7 +2,7 @@
 // The one-time sign-in is the harness's own command, run with the terminal attached, guided by `squid-agent sign-in` and offered by `connect`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { probeHarness } from "./probe.ts";
 import { buildCatalogue, parseDescriptor } from "./catalogue.ts";
@@ -175,7 +175,7 @@ test("a sign-in that fails says so and how to try again", async () => {
   const code = await signInCommand({ command: "sign-in" }, deps);
 
   assert.equal(code, 1);
-  assert.ok(out.lines.some((l) => /did not finish \(exit 1\).*squid-agent sign-in fake/.test(l)));
+  assert.ok(out.lines.some((l) => /did not finish \(exit 1\).*npx github:SolarifyDev\/squid-agent-plugins sign-in fake/.test(l)));
 });
 
 test("a sign-in that ends without the harness being signed in is not called ready", async () => {
@@ -264,7 +264,7 @@ test("a no is respected: the sign-in is not run, the command is printed, and con
   await squid.until(() => squid.requests.some((r) => r.path.endsWith("/work")), "the runner to be polling");
 
   assert.equal(harness.of("login").length, 0);
-  assert.ok(out.lines.some((l) => /Skipped\. Run later: squid-agent sign-in fake/.test(l)));
+  assert.ok(out.lines.some((l) => /Skipped\. Run later: npx github:SolarifyDev\/squid-agent-plugins sign-in fake/.test(l)));
   assert.equal(squid.announced.at(-1).harnesses[0].ready, false);
 });
 
@@ -276,7 +276,7 @@ test("without a terminal the command is printed and nobody is asked", async (t) 
 
   assert.equal(asked, 0);
   assert.equal(harness.of("login").length, 0);
-  assert.ok(out.lines.some((l) => /needs to sign in once for Squid\. Run: squid-agent sign-in fake/.test(l)));
+  assert.ok(out.lines.some((l) => /needs to sign in once for Squid\. Run: npx github:SolarifyDev\/squid-agent-plugins sign-in fake/.test(l)));
 });
 
 test("a signed-in harness is not offered anything", async (t) => {
@@ -289,4 +289,32 @@ test("a signed-in harness is not offered anything", async (t) => {
 
   assert.equal(asked, 0);
   assert.equal(rig.squid.announced[0].harnesses[0].ready, true);
+});
+
+// ── Commands that work for somebody who used npx (no squid-agent on their PATH) ──
+
+test("no printed or sent command names a bare squid-agent that npx users do not have", () => {
+  const dir = new URL(".", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "generated.ts")) {
+    const text = readFileSync(join(dir, file), "utf8");
+    assert.doesNotMatch(text, /squid-agent (connect|sign-in|status|disconnect)/, `${file} names a command without the npx prefix`);
+  }
+});
+
+test("the sentence sent to Squid names the npx command and stays under 200 characters", async (t) => {
+  const { squid, launch, finished } = await makeRig(t, { authError: true, turns: [] });
+  await launch();
+  const run = squid.enqueue();
+
+  await finished(run);
+  const message = squid.record(run.id).finishes[0].error.message;
+
+  assert.match(message, /Run `npx github:SolarifyDev\/squid-agent-plugins sign-in fake` on that computer/);
+  assert.ok(message.length < 200);
+});
+
+test("runs are heartbeated every 3 seconds by default, so a cancel is seen quickly", async () => {
+  const { defaultSettings } = await import("./worker.ts");
+
+  assert.equal(defaultSettings.heartbeatMs, 3000);
 });

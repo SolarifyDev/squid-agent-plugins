@@ -1574,6 +1574,16 @@ function stopReasonOutcome(stopReason        )          {
 return { classifyFailure, stopReasonOutcome };
 })();
 
+const m_agent_command_ts = (() => {
+
+// How a person runs squid-agent again. Someone who started it with npx has no `squid-agent` on their PATH,
+// so every command the runner prints or sends is the npx form, which works as it stands.
+
+const runCommand = "npx github:SolarifyDev/squid-agent-plugins";
+
+return { runCommand };
+})();
+
 const m_agent_batcher_ts = (() => {
 
 // Collects the harness's text into small batches (about every 300 ms or 400 characters) and hands each to `send` with the next seq.
@@ -1740,6 +1750,7 @@ return { createOut, silentOut, recordingOut, shortId };
 const m_agent_worker_ts = (() => {
 const { SquidApi, ApiError, mcpUrlFor, RunnerRevokedError, AbortedError, retrying,                                              } = m_agent_api_ts;
 const { classifyFailure, stopReasonOutcome,                                            } = m_agent_failures_ts;
+const { runCommand } = m_agent_command_ts;
 const { TextBatcher } = m_agent_batcher_ts;
 const { assertGuid } = m_agent_workdir_ts;
 const { shortId,          } = m_agent_ui_ts;
@@ -1750,6 +1761,7 @@ const {                                                } = m_agent_catalogue_ts;
 
                                                                                                                                                    
                                                                                                                
+                                          
                                            
                                           
                                             
@@ -1758,7 +1770,7 @@ const {                                                } = m_agent_catalogue_ts;
 
                                                                                                                                                                                                                                                                                  
 
-const defaultSettings           = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000, signInRecheckMs: 30_000 };
+const defaultSettings           = { pollSeconds: 25, heartbeatMs: 3000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000, signInRecheckMs: 30_000 };
 
 class RunRejected extends Error {
            kind           ;
@@ -1828,11 +1840,11 @@ function buildPrompt(run         , descriptor            , how                  
 }
 
 function signInSentence(descriptor            )         {
-  return `Not signed in for Squid yet. Run \`squid-agent sign-in ${descriptor.id}\` on that computer`;
+  return `Not signed in for Squid yet. Run \`${runCommand} sign-in ${descriptor.id}\` on that computer`;
 }
 
 const hints                                     = {
-  HarnessNotSignedIn: "Run `squid-agent sign-in` on this computer, then ask again.",
+  HarnessNotSignedIn: "Run the sign-in command on this computer, then ask again.",
   HarnessLimitReached: "The tool's own usage limit was reached; try again later.",
   HarnessUnavailable: "Check that the tool is installed and works from a terminal."
 };
@@ -2183,6 +2195,7 @@ const m_agent_runner_ts = (() => {
 const { SquidApi, RunnerRevokedError, AbortedError, retrying,                       } = m_agent_api_ts;
 const { detectHarness,                                                } = m_agent_catalogue_ts;
 const { RunWorker, Connectivity, defaultSettings,               } = m_agent_worker_ts;
+const { runCommand } = m_agent_command_ts;
 const { notSignedInProblem,                  } = m_agent_probe_ts;
 // The runner's main loop: announce this computer and its harnesses, long-poll for work, run up to three runs at once,
 // notice when the computer has slept, and stop cleanly (cancel running work, close harnesses, remove folders).
@@ -2190,6 +2203,7 @@ const { notSignedInProblem,                  } = m_agent_probe_ts;
                                                                                                        
                                                                                                
                                                                                       
+                                          
                                                                   
                                                     
                                    
@@ -2331,7 +2345,7 @@ class Runner {
     if (!known || known.needsSignIn) return;
 
     this.detected.set(descriptor.id, { ...known, ready: false, needsSignIn: true, problem: notSignedInProblem });
-    this.deps.out.event(`${descriptor.displayName} is signed out for Squid. Run \`squid-agent sign-in ${descriptor.id}\` on this computer.`);
+    this.deps.out.event(`${descriptor.displayName} is signed out for Squid. Run \`${runCommand} sign-in ${descriptor.id}\` on this computer.`);
     void this.announce(this.halt).catch(() => {});
   }
 
@@ -2811,6 +2825,7 @@ const { probeHarness, notSignedInProblem } = m_agent_probe_ts;
 const { spawn } = n_node_child_process;
 const { createInterface } = n_node_readline_promises;
 const { harnessEnvironment } = m_agent_env_ts;
+const { runCommand } = m_agent_command_ts;
 const { createTokenStore,                 } = m_agent_secrets_ts;
 const { harnessHomeOf, sweepWorkdirs, workRoot } = m_agent_workdir_ts;
 // The commands a person types: `connect`, `status`, `disconnect`.
@@ -2830,6 +2845,7 @@ const { harnessHomeOf, sweepWorkdirs, workRoot } = m_agent_workdir_ts;
                                            
                                                          
                                               
+                                          
                                                                  
                                                                       
                                    
@@ -2859,11 +2875,15 @@ const { harnessHomeOf, sweepWorkdirs, workRoot } = m_agent_workdir_ts;
 const usage = `squid-agent: lets the AI tool on this computer answer in Squid.
 
 Usage:
-  squid-agent connect --server <address> [--code XXXX-XXXX]   pair (with a code from Squid) and start answering; Ctrl-C stops
-  squid-agent sign-in [harness]                                sign the AI tool in once, for Squid only (it opens the tool's own sign-in)
-  squid-agent status                                           show what this computer is connected to
-  squid-agent disconnect                                       forget this computer's connection (then remove it in Squid too)
-  squid-agent --version
+  ${runCommand} connect --server <address> [--code XXXX-XXXX]
+      pair (with a code from Squid) and start answering; Ctrl-C stops
+  ${runCommand} sign-in [harness]
+      sign the AI tool in once, for Squid only (it opens the tool's own sign-in)
+  ${runCommand} status
+      show what this computer is connected to
+  ${runCommand} disconnect
+      forget this computer's connection (then remove it in Squid too)
+  ${runCommand} --version
 
 Options:
   --name <text>       the name this computer shows in Squid (default: its host name)
@@ -2988,7 +3008,7 @@ async function pair(deps         , server        , code        , name        )  
 async function storedToken(deps         , server        )                  {
   const config = loadConfig(deps.dataDir);
   if (!config) throw new UsageError(`this computer is not paired yet; make a pairing code in Squid (Settings, My computer) and run again with --code XXXX-XXXX`);
-  if (config.server !== server.base) throw new UsageError(`this computer is paired with ${config.server}, not ${server.base}. Run \`squid-agent disconnect\` first to pair with another server.`);
+  if (config.server !== server.base) throw new UsageError(`this computer is paired with ${config.server}, not ${server.base}. Run \`${runCommand} disconnect\` first to pair with another server.`);
 
   const stored = await deps.tokenStore.load(server.base);
   if (!stored) throw new UsageError("the stored token for this computer is missing; make a new pairing code in Squid and run again with --code XXXX-XXXX");
@@ -3060,7 +3080,7 @@ async function runSignIn(deps         , descriptor            )                 
     child.on("close", (exit) => resolve(exit));
   });
 
-  if (code !== 0) return out.say(`The sign-in did not finish (${code === null ? "it could not be started" : `exit ${code}`}). Run \`squid-agent sign-in ${descriptor.id}\` to try again.`), false;
+  if (code !== 0) return out.say(`The sign-in did not finish (${code === null ? "it could not be started" : `exit ${code}`}). Run \`${runCommand} sign-in ${descriptor.id}\` to try again.`), false;
 
   const probe = await probeFor(deps)(descriptor, installed.executable);
   out.say(probe.ok ? `Ready: ${descriptor.displayName}${installed.version ? ` ${installed.version}` : ""}` : `Not ready yet: ${descriptor.displayName} (${probe.signedOut ? notSignedInProblem : probe.message})`);
@@ -3075,11 +3095,11 @@ async function signInCommand(args        , deps         )                  {
 // At the start of `connect`: at a terminal the person is asked; otherwise they are told the command and the runner carries on.
 async function offerSignIn(deps         , descriptor            )                {
   const need = `${descriptor.displayName} needs to sign in once for Squid.`;
-  if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: squid-agent sign-in ${descriptor.id}`);
+  if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: ${runCommand} sign-in ${descriptor.id}`);
 
   const answer = (await deps.ask(`${need} Open its sign-in now? [Y/n] `)).trim().toLowerCase();
   if (answer === "" || answer.startsWith("y")) await runSignIn(deps, descriptor);
-  else deps.out.say(`Skipped. Run later: squid-agent sign-in ${descriptor.id}`);
+  else deps.out.say(`Skipped. Run later: ${runCommand} sign-in ${descriptor.id}`);
 }
 
 // ── status ───────────────────────────────────────────────────────────
@@ -3087,7 +3107,7 @@ async function offerSignIn(deps         , descriptor            )               
 async function statusCommand(_args        , deps         )                  {
   const { out } = deps;
   const config = loadConfig(deps.dataDir);
-  if (!config) return out.say("Not connected. Make a pairing code in Squid (Settings, My computer) and run `squid-agent connect --server <address> --code XXXX-XXXX`."), 1;
+  if (!config) return out.say("Not connected. Make a pairing code in Squid (Settings, My computer) and run `" + runCommand + " connect --server <address> --code XXXX-XXXX`."), 1;
 
   out.say(`Server: ${config.server}`);
   out.say(`Computer: ${config.name}`);

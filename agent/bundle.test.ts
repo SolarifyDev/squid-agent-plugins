@@ -33,7 +33,7 @@ test("--version and --help work without type stripping", async () => {
 
   const help = run(["--help"]);
   await help.exit;
-  assert.match(help.out(), /squid-agent connect --server/);
+  assert.match(help.out(), /npx github:SolarifyDev\/squid-agent-plugins connect --server/);
 });
 
 test("an unknown command is an error with a message, not a stack trace", async () => {

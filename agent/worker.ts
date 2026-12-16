@@ -4,6 +4,7 @@
 
 import { SquidApi, ApiError, mcpUrlFor, RunnerRevokedError, AbortedError, retrying, type WorkRun, type FinishBody, type RunState } from "./api.ts";
 import { classifyFailure, stopReasonOutcome, type ErrorKind, type Failure, type Outcome } from "./failures.ts";
+import { runCommand } from "./command.ts";
 import { TextBatcher } from "./batcher.ts";
 import { assertGuid } from "./workdir.ts";
 import { shortId, type Out } from "./ui.ts";
@@ -12,7 +13,7 @@ import type { HarnessSessions, LiveSession, TurnResult } from "./session.ts";
 
 export type Settings = { pollSeconds: number; heartbeatMs: number; maxRuns: number; presenceMs: number; batchMs: number; batchChars: number; cancelGraceMs: number; wakeCheckMs: number; wakeGapMs: number; backoffScale: number; toolFlushMs: number; signInRecheckMs: number };
 
-export const defaultSettings: Settings = { pollSeconds: 25, heartbeatMs: 10_000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000, signInRecheckMs: 30_000 };
+export const defaultSettings: Settings = { pollSeconds: 25, heartbeatMs: 3000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000, signInRecheckMs: 30_000 };
 
 export class RunRejected extends Error {
   readonly kind: ErrorKind;
@@ -82,11 +83,11 @@ export function buildPrompt(run: WorkRun, descriptor: Descriptor, how: "new" | "
 }
 
 export function signInSentence(descriptor: Descriptor): string {
-  return `Not signed in for Squid yet. Run \`squid-agent sign-in ${descriptor.id}\` on that computer`;
+  return `Not signed in for Squid yet. Run \`${runCommand} sign-in ${descriptor.id}\` on that computer`;
 }
 
 const hints: Partial<Record<ErrorKind, string>> = {
-  HarnessNotSignedIn: "Run `squid-agent sign-in` on this computer, then ask again.",
+  HarnessNotSignedIn: "Run the sign-in command on this computer, then ask again.",
   HarnessLimitReached: "The tool's own usage limit was reached; try again later.",
   HarnessUnavailable: "Check that the tool is installed and works from a terminal."
 };
