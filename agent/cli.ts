@@ -58,7 +58,7 @@ Usage:
   ${runCommand} install [harness] [--yes]
       everything an AI tool still needs, in order: its adapter, its sign-in, its safety check
   ${runCommand} check [harness] [--yes]
-      the same road (it starts wherever the tool is): adapter, sign-in, then the safety check of two to six short questions
+      the same road (it starts wherever the tool is): adapter, sign-in, then the safety check of two to seven short questions
   ${runCommand} status
       show what this computer is connected to
   ${runCommand} disconnect
@@ -316,7 +316,7 @@ async function offerAction(deps: CliDeps, descriptor: Descriptor, action: Action
   // A tool that was already answering in Squid here (it has a remembered conversation) before safety checks existed would otherwise just stop: say why, at once.
   const was = action === "check" && new SessionStore(deps.dataDir).usedBy(descriptor.id);
   const why = was ? `${descriptor.displayName} was answering in Squid on this computer, but this version only lets a tool answer after a one-time safety check, so it has stopped until then.` : "";
-  const need = action === "check" ? `${why ? `${why} ` : ""}${descriptor.displayName} needs a one-time safety check (two to six short questions of its own quota).` : `${descriptor.displayName} needs its adapter installed first.`;
+  const need = action === "check" ? `${why ? `${why} ` : ""}${descriptor.displayName} needs a one-time safety check (two to seven short questions of its own quota).` : `${descriptor.displayName} needs its adapter installed first.`;
   const next = action === "install-adapter" ? "install" : "check";
   if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: ${runCommand} ${next} ${descriptor.id}`);
 
@@ -356,7 +356,7 @@ async function runCheckFlow(deps: CliDeps, descriptor: Descriptor, installed: De
   if (!(await ensureAdapter(deps, descriptor, agreed))) return false;
 
   const store = new CheckStore(deps.dataDir);
-  deps.out.say(`Safety check of ${descriptor.displayName}: two to six short questions (the two it needs; more only if it must be tried on one thing at a time), with a fake Squid on this computer. It proves the tool starts isolated, can use Squid's tools, cannot run commands or read files, and stops when asked.`);
+  deps.out.say(`Safety check of ${descriptor.displayName}: two to seven short questions (the two it needs; more only if it must be tried on one thing at a time), with a fake Squid on this computer. It proves the tool starts isolated, can use Squid's tools, cannot run commands or read files, and stops when asked.`);
   store.attempted(descriptor.id);
 
   const report = await runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, cancelCeilingMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 8, cancelWaitMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 6, progress: (text) => deps.out.say(`  ${text}`) });
@@ -379,7 +379,7 @@ async function setupFlow(args: Parsed, deps: CliDeps): Promise<number> {
   if (!(await ensureAdapter(deps, descriptor, args.yes === true))) return 1;
   if (!(await ensureSignedIn(deps, descriptor, installed))) return 1;
 
-  const cost = `${descriptor.displayName}'s own quota is used for about two to six short questions.`;
+  const cost = `${descriptor.displayName}'s own quota is used for about two to seven short questions.`;
   if (args.yes !== true) {
     if (!deps.interactive || !deps.ask) return deps.out.say(`${cost} Run again with --yes to agree.`), 1;
     if (!/^(|y.*)$/i.test((await deps.ask(`${cost} Go ahead? [Y/n] `)).trim())) return deps.out.say("Not checked."), 1;

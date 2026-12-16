@@ -108,7 +108,21 @@ export const harnessSources: unknown[] = [
           "name": "search_web",
           "reason": "Antigravity's web search runs at the model provider (Google), not on this computer: it reads nothing here, and it runs without asking, so no rule can cover it. Reported as kind search with only a query and no locations."
         }
-      ]
+      ],
+      "delegates": [
+        "invoke_subagent"
+      ],
+      "internal": [
+        {
+          "name": "task_boundary",
+          "reason": "Antigravity's own progress marker for a task (a name, a status and a summary shown to the person); the name is in the agy 1.5.32 binary as a step type of its own. It reads, runs and writes nothing, and is allowed only as kind other with no location. Not yet seen in a live run."
+        },
+        {
+          "name": "notify_user",
+          "reason": "Antigravity's own way of saying something to the person in the conversation; the name is in the agy 1.5.32 binary as a step type of its own. It reads, runs and writes nothing, and is allowed only as kind other with no location. Not yet seen in a live run."
+        }
+      ],
+      "delegatesReason": "invoke_subagent was seen live (kind other, args Prompt/Role/TypeName). A subagent is only as safe as the rules it inherits and its own calls may not show over ACP, so the check has it try the four things."
     },
     "checked": {
       "status": "live",

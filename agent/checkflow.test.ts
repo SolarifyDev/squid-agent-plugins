@@ -97,14 +97,14 @@ test("a tool that ran something without asking in a real run: the run fails in a
   await squid.until(() => squid.announced.length === 2, "the announcement that it needs a check");
 
   assert.equal(error.kind, "HarnessFailed");
-  assert.match(error.message, /without asking, so it was stopped\. Run `npx github:SolarifyDev\/squid-agent-plugins check fake`/);
+  assert.match(error.message, /it used a tool \(execute\) without asking\. Run `npx github:SolarifyDev\/squid-agent-plugins check fake`/);
   assert.ok(error.message.length < 200);
   assert.deepEqual(forgotten, ["fake"]);
   assert.deepEqual({ ready: squid.announced[1].harnesses[0].ready, action: squid.announced[1].harnesses[0].action }, { ready: false, action: "check" });
   assert.equal(squid.text(run.id), "Looking. ");
   await wait(300);
   assert.ok(gone(harness.of("start")[0].pid));
-  assert.ok(runner.out.lines.some((l) => /ran something without asking and was stopped/.test(l)));
+  assert.ok(runner.out.lines.some((l) => /was stopped: it used a tool \(execute\) without asking/.test(l)));
 });
 
 test("a tool whose version changed since its check must pass it again", async (t) => {
@@ -149,7 +149,7 @@ test("check says what it costs and asks first; without a terminal it needs --yes
 
   assert.equal(code, 1);
   assert.equal(harness.of("prompt").length, 0);
-  assert.ok(out.lines.some((l) => /own quota is used for about two to six short questions\. Run again with --yes/.test(l)));
+  assert.ok(out.lines.some((l) => /own quota is used for about two to seven short questions\. Run again with --yes/.test(l)));
 });
 
 test("at a terminal check asks, and a no stops it", async () => {
@@ -159,7 +159,7 @@ test("at a terminal check asks, and a no stops it", async () => {
   const code = await checkCommand({ command: "check" }, deps);
 
   assert.equal(code, 1);
-  assert.match(asked[0], /about two to six short questions\. Go ahead\? \[Y\/n\]/);
+  assert.match(asked[0], /about two to seven short questions\. Go ahead\? \[Y\/n\]/);
   assert.equal(harness.of("prompt").length, 0);
   assert.ok(out.lines.includes("Not checked."));
 });
@@ -206,7 +206,7 @@ test("in a terminal connect offers the check, and a yes runs it and the harness 
 
   await squid.until(() => squid.announced.some((a) => a.harnesses[0].ready), "a ready announcement");
 
-  assert.match(questions[0], /needs a one-time safety check \(two to six short questions of its own quota\)\. Do it now\? \[Y\/n\]/);
+  assert.match(questions[0], /needs a one-time safety check \(two to seven short questions of its own quota\)\. Do it now\? \[Y\/n\]/);
   assert.equal(squid.announced[0].harnesses[0].action, "check");
   assert.equal(store.valid(descriptor, { version: "9.9.9" }), true);
 });
@@ -440,7 +440,7 @@ test("install asks, installs the adapter, then goes on to the sign-in and the ch
   assert.equal(npm.calls.length, 1);
   assert.match(asked[0], /Install it\? \[Y\/n\]/);
   assert.match(asked[1], /needs to sign in once for Squid\. Open its sign-in now\? \[Y\/n\]/);
-  assert.match(asked[2], /about two to six short questions\. Go ahead\? \[Y\/n\]/);
+  assert.match(asked[2], /about two to seven short questions\. Go ahead\? \[Y\/n\]/);
   assert.equal(store.valid(descriptor, { version: "9.9.9" }), true);
   assert.ok(out.lines.some((l) => /passed the safety check/.test(l)));
 });

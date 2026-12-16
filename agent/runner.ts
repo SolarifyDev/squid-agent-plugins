@@ -169,13 +169,13 @@ export class Runner {
   }
 
   // A harness stopped by the tripwire must pass the safety check again before it answers.
-  markNeedsCheck(descriptor: Descriptor): void {
+  markNeedsCheck(descriptor: Descriptor, what = "it ran something without asking"): void {
     this.deps.invalidateCheck?.(descriptor);
     const known = this.detected.get(descriptor.id);
     if (!known || known.action === "check") return;
 
     this.detected.set(descriptor.id, { ...known, ready: false, action: "check", problem: "Safety check needed" });
-    this.deps.out.event(`${descriptor.displayName} ran something without asking and was stopped. It must pass the safety check again: ${runCommand} check ${descriptor.id}`);
+    this.deps.out.event(`${descriptor.displayName} was stopped: ${what}. It must pass the safety check again: ${runCommand} check ${descriptor.id}`);
     void this.announce(this.halt).catch(() => {});
   }
 
@@ -302,7 +302,7 @@ export class Runner {
     if (after) await this.waitHeartbeating(run, after.done);
     if (this.revoked || this.workers.get(run.id) !== entry) return;
 
-    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), onSignedOut: (descriptor) => this.markSignedOut(descriptor), onTripwire: (descriptor) => this.markNeedsCheck(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
+    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), onSignedOut: (descriptor) => this.markSignedOut(descriptor), onTripwire: (descriptor, what) => this.markNeedsCheck(descriptor, what), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
     await entry.worker.execute();
   }
 

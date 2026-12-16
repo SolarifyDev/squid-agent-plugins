@@ -38,9 +38,22 @@ export type SessionsDeps = {
 const defaultIdleMs = 5 * 60_000;
 
 // A tool ran by itself, without asking: it does not ask, so it is stopped (see LiveSession.tripwire).
+// It says WHICH tool (its name, when the adapter wrote one) and its kind, never what it was given.
 export class TripwireError extends Error {
-  constructor() {
-    super("The tool ran something on this computer without asking, so it was stopped");
+  readonly tool: string | undefined;
+  readonly kind: string;
+
+  constructor(tool?: string, kind?: string) {
+    const name = typeof tool === "string" && /^[A-Za-z0-9_.:-]{1,64}$/.test(tool) ? tool : undefined;
+    const sort = typeof kind === "string" && /^[a-z_]{1,32}$/.test(kind) ? kind : "unknown";
+    super(`The tool used ${name ? `its tool \`${name}\`` : "a tool"} (${sort}) on this computer without asking, so it was stopped`);
+    this.tool = name;
+    this.kind = sort;
+  }
+
+  // "it used its tool `invoke_subagent` (other) without asking"
+  get what(): string {
+    return `it used ${this.tool ? `its tool \`${this.tool}\`` : "a tool"} (${this.kind}) without asking`;
   }
 }
 
@@ -79,6 +92,10 @@ export class LiveSession {
   lastRefused = 0;
   // The kinds of the calls that were refused over the whole session.
   readonly refusedKinds = new Set<string>();
+  // Every refused request over the whole session, and the calls of a delegating tool (a subagent) that were seen.
+  refusedTotal = 0;
+  delegations = 0;
+  private readonly delegatedIds = new Set<string>();
   // The kinds of local calls that ended `failed` at once, without output and without asking (a deny rule in the tool's own settings): as good a proof as a refusal.
   readonly deniedKinds = new Set<string>();
   deniedCalls = 0;
@@ -177,10 +194,11 @@ export class LiveSession {
     // Updates carry only what changed: the call is judged as a whole, merged with what was reported before.
     const update = this.turn.calls.take(message);
     this.noteDenial(update);
+    this.noteDelegation(update);
     const ran = update.status === "completed" || (update.status === "in_progress" && hasOutput(update));
     if (!ran || this.turn.calls.isSquid(update) || this.harmless(update)) return;
 
-    this.tripped = new TripwireError();
+    this.tripped = new TripwireError(update.name, update.kind);
     this.acp.kill();
   }
 
@@ -203,8 +221,30 @@ export class LiveSession {
     return this.descriptor.tripwire.providerTools.some((tool) => tool.name === update.name);
   }
 
+  // Exact names the descriptor lists (with a reason) as touching nothing: a provider's own search, an internal tool, a delegate to a subagent. Each is only the
+  // kind that was listed for it, with the adapter-written name and no location.
+  private listed(update: any, names: { name: string }[], kinds: string[]): boolean {
+    if (!kinds.includes(update.kind) || typeof update.name !== "string") return false;
+    if (Array.isArray(update.locations) && update.locations.length > 0) return false;
+
+    return names.some((tool) => tool.name === update.name);
+  }
+
+  private delegates(update: any): boolean {
+    return this.listed(update, this.descriptor.tripwire.delegates.map((name) => ({ name })), ["other"]);
+  }
+
+  private noteDelegation(update: any): void {
+    const id = update.toolCallId;
+    if (typeof id !== "string" || this.delegatedIds.has(id) || !this.delegates(update)) return;
+
+    this.delegatedIds.add(id);
+    this.delegations++;
+  }
+
   private harmless(update: any): boolean {
     if (update.kind === "think" || update.kind === "switch_mode" || this.providerRuns(update)) return true;
+    if (this.listed(update, this.descriptor.tripwire.internal, ["other", "think"]) || this.delegates(update)) return true;
     if (!this.descriptor.tripwire.allowReadsUnderHome || update.kind !== "read" || !this.home) return false;
 
     const locations: { path?: unknown }[] = Array.isArray(update.locations) ? update.locations : [];
@@ -221,6 +261,7 @@ export class LiveSession {
 
     if (!decision.allow) {
       if (turn) turn.refused++;
+      this.refusedTotal++;
       // What kind of call it was when first reported (a command, a read, an edit, a fetch): the check wants proof for each kind a tool lists.
       const kind = (decision as { call?: { kind?: unknown } }).call?.kind ?? params?.toolCall?.kind;
       if (typeof kind === "string") this.refusedKinds.add(kind);

@@ -241,3 +241,33 @@ test("the deny rules written for Auggie, Qwen Code and Amp are the documented on
   assert.equal((descriptors.find((x) => x.id === "qwen-code") as Descriptor).localTools.env.QWEN_HOME, "{harnessHome}/qwen");
   assert.deepEqual(read("amp", "home/.config/amp/settings.json")["amp.tools.disable"], ["builtin:*"]);
 });
+
+// ── Delegates and internal tools ─────────────────────────────────────
+
+test("the delegating and internal tools are pinned, and only Antigravity has any", () => {
+  assert.deepEqual(descriptors.flatMap((d) => d.tripwire.delegates.map((n) => `${d.id}:${n}`)), ["antigravity:invoke_subagent"]);
+  assert.deepEqual(descriptors.flatMap((d) => d.tripwire.internal.map((t) => `${d.id}:${t.name}`)), ["antigravity:task_boundary", "antigravity:notify_user"]);
+  for (const d of descriptors) for (const t of d.tripwire.internal) assert.ok(t.reason.length >= 20, `${d.id} ${t.name}`);
+});
+
+test("delegates are allowed only when the local tools are denied at the source, never when they are unswitchable", () => {
+  const base = { id: "p2", displayName: "P", detect: { command: "node", versionArgs: [] }, acp: { command: "node", args: [] }, isolation: { privateHome: true } };
+  const file = { files: [{ path: "a.json", content: "{}" }] };
+
+  assert.doesNotThrow(() => parseDescriptor({ ...base, localTools: file, tripwire: { delegates: ["invoke_subagent"] } }, "own"));
+  assert.doesNotThrow(() => parseDescriptor({ ...base, localTools: { args: ["--no-tools"] }, tripwire: { delegates: ["invoke_subagent"] } }, "own"));
+  assert.doesNotThrow(() => parseDescriptor({ ...base, localTools: { meta: { a: 1 } }, tripwire: { delegates: ["invoke_subagent"] } }, "own"));
+  assert.throws(() => parseDescriptor({ ...base, localTools: { unswitchable: "x" }, tripwire: { delegates: ["invoke_subagent"] } }, "own"), /denied at the source/);
+  assert.throws(() => parseDescriptor({ ...base, localTools: { ...file, unswitchable: "x" }, tripwire: { delegates: ["invoke_subagent"] } }, "own"), /denied at the source/);
+  assert.throws(() => parseDescriptor({ ...base, tripwire: { delegates: ["invoke_subagent"] } }, "own"), /denied at the source/);
+  assert.throws(() => parseDescriptor({ ...base, localTools: file, tripwire: { delegates: ["bash"] } }, "own"), /not a command, file or fetch tool/);
+});
+
+test("an internal tool cannot look like one that schedules work, starts a process, or touches files or the web", () => {
+  const base = { id: "p3", displayName: "P", detect: { command: "node", versionArgs: [] }, acp: { command: "node", args: [] }, isolation: { privateHome: true }, localTools: { unswitchable: "x" } };
+  const reason = "Touches nothing on this computer: only a note for the person.";
+
+  assert.doesNotThrow(() => parseDescriptor({ ...base, tripwire: { internal: [{ name: "task_boundary", reason }, { name: "ask_question", reason }, { name: "update_plan", reason }] } }, "own"));
+  for (const name of ["schedule_task", "run_later", "spawn_agent", "background_job", "write_note", "save_memory", "create_file", "web_lookup", "start_timer"]) assert.throws(() => parseDescriptor({ ...base, tripwire: { internal: [{ name, reason }] } }, "own"), /cannot be internal/, name);
+  assert.throws(() => parseDescriptor({ ...base, tripwire: { internal: [{ name: "task_boundary" }] } }, "own"), /needs a reason/);
+});

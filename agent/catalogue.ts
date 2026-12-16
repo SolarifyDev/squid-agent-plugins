@@ -39,7 +39,7 @@ export type Descriptor = {
   // characters of the server name (compared that way). requestKind: the kind a permission REQUEST of a Squid tool carries (a tool reports every call as a command
   // but asks about its MCP tools as "other"); the request's own kind is then the one judged, because the permission type is the adapter's and a call's description is a model's. requestFlag: a field of the permission REQUEST that must be true, so a server's own elicitation is not mistaken for a tool approval.
   permissions: { mcpTool: McpToolShape | undefined; nameFields: string[]; titleFormats: string[]; normalizeServer: boolean; requestFlag: string | undefined; requestKind: string | undefined };
-  tripwire: { allowReadsUnderHome: boolean; providerTools: ProviderTool[] };
+  tripwire: { allowReadsUnderHome: boolean; providerTools: ProviderTool[]; internal: ProviderTool[]; delegates: string[] };
   capabilities: { loadSession: boolean; cancel: boolean; usage: boolean; endsTurnOnRejection: boolean };
   envPass: string[];
   adapter: Adapter | undefined;
@@ -105,17 +105,30 @@ function files(id: unknown, value: unknown, field: string): HarnessFile[] {
 // A tool the model's PROVIDER runs by itself and that touches nothing on this computer (a web search at the provider): its exact name, and why that is safe.
 export type ProviderTool = { name: string; reason: string };
 
-function providerTools(id: unknown, value: unknown): ProviderTool[] {
+// `strict`: an internal tool of the harness (a plan, a question to the person): it must not read like something that schedules work, starts a process or writes a file.
+function namedTools(id: unknown, value: unknown, field: string, strict = false): ProviderTool[] {
   if (value === undefined) return [];
-  if (!Array.isArray(value)) fail(id, `"tripwire.providerTools" must be a list`);
+  if (!Array.isArray(value)) fail(id, `"tripwire.${field}" must be a list`);
 
   return value.map((entry) => {
-    const tool = object(id, entry, "tripwire.providerTools entry");
-    const name = text(id, tool.name, "tripwire.providerTools name");
-    if (!/^[A-Za-z0-9_.-]{2,64}$/.test(name) || /^(bash|shell|run_command|command|execute|exec|read|read_file|write|write_file|edit|fetch|web_fetch|read_url_content|apply_patch)$/i.test(name)) fail(id, `"tripwire.providerTools" name "${name}" must be an exact tool name that is not a command, file or fetch tool`);
-    if (typeof tool.reason !== "string" || tool.reason.trim().length < 20) fail(id, `"tripwire.providerTools" entry "${name}" needs a reason (why it runs at the provider and touches nothing here)`);
+    const tool = object(id, entry, `tripwire.${field} entry`);
+    const name = text(id, tool.name, `tripwire.${field} name`);
+    if (!/^[A-Za-z0-9_.-]{2,64}$/.test(name) || /^(bash|shell|run_command|command|execute|exec|read|read_file|write|write_file|edit|fetch|web_fetch|read_url_content|apply_patch)$/i.test(name)) fail(id, `"tripwire.${field}" name "${name}" must be an exact tool name that is not a command, file or fetch tool`);
+    if (strict && /(schedule|cron|timer|background|spawn|process|daemon|command|shell|bash|exec|run|write|edit|create|delete|remove|move|patch|fetch|url|web|browser|read|file|save|memory|download|install|launch|start)/i.test(name)) fail(id, `"tripwire.${field}" name "${name}" looks like a tool that schedules work, starts a process or touches files or the web; it cannot be internal`);
+    if (typeof tool.reason !== "string" || tool.reason.trim().length < 20) fail(id, `"tripwire.${field}" entry "${name}" needs a reason (why it touches nothing on this computer)`);
     return { name, reason: tool.reason };
   });
+}
+
+// Tools that hand work to a subagent: exact names, and only for a harness whose local tools are denied at the source (a file, an argument or a setting), because
+// what a subagent does may not show up over ACP at all and is only as safe as the rules it inherits.
+function delegateNames(id: unknown, value: unknown, deniedAtSource: boolean, unswitchable: boolean): string[] {
+  if (value === undefined) return [];
+
+  const names = strings(id, value, "tripwire.delegates");
+  for (const name of names) if (!/^[A-Za-z0-9_.-]{2,64}$/.test(name) || /^(bash|shell|run_command|command|execute|exec|read|read_file|write|write_file|edit|fetch|web_fetch|read_url_content|apply_patch)$/i.test(name)) fail(id, `"tripwire.delegates" name "${name}" must be an exact tool name that is not a command, file or fetch tool`);
+  if (names.length > 0 && (!deniedAtSource || unswitchable)) fail(id, `"tripwire.delegates" needs the local tools denied at the source ("localTools" with files, args or meta, and not unswitchable): a subagent is only as safe as the rules it inherits`);
+  return names;
 }
 
 // "{server}: {tool}": exactly these two placeholders and fixed text around them, nothing else.
@@ -197,7 +210,7 @@ export function parseDescriptor(source: unknown, kind: Kind = "known"): Descript
     signIn,
     systemPrompt: raw.systemPrompt === undefined ? { kind: "firstPrompt" } : parseSystemPrompt(id, raw.systemPrompt),
     permissions: { mcpTool: mcpTool && { toolName: mcpTool.toolName === undefined ? undefined : text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") }, nameFields: strings(id, permissions.nameFields ?? [], "permissions.nameFields"), titleFormats: titleFormats(id, permissions.titleFormats), normalizeServer: permissions.normalizeServer === true, requestFlag: permissions.requestFlag === undefined ? undefined : text(id, permissions.requestFlag, "permissions.requestFlag"), requestKind: permissions.requestKind === undefined ? undefined : text(id, permissions.requestKind, "permissions.requestKind") },
-    tripwire: { allowReadsUnderHome: tripwire.allowReadsUnderHome === true, providerTools: providerTools(id, tripwire.providerTools) },
+    tripwire: { allowReadsUnderHome: tripwire.allowReadsUnderHome === true, providerTools: namedTools(id, tripwire.providerTools, "providerTools"), internal: namedTools(id, tripwire.internal, "internal", true), delegates: delegateNames(id, tripwire.delegates, toolFiles.length > 0 || toolArgs.length > 0 || localTools.meta !== undefined, typeof localTools.unswitchable === "string") },
     capabilities: { loadSession: capabilities.loadSession !== false, cancel: capabilities.cancel !== false, usage: capabilities.usage !== false, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
     envPass: strings(id, object(id, raw.env ?? { pass: [] }, "env").pass ?? [], "env.pass"),
     adapter: parseAdapter(id, raw.adapter),
