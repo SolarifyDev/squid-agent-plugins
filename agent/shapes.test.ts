@@ -131,3 +131,12 @@ test("Copilot: the other tools it asks about as `other` (report_intent, sql, tas
 
   assert.equal(ask({ options: [{ optionId: "allow_once", kind: "allow_once" }], toolCall: { toolCallId: "call_3", title: "report_intent", kind: "other", status: "pending", rawInput: {} } }).allow, false);
 });
+
+test("Copilot: a request of any kind other than `other` (read, search, think) is refused even when the call was reported with a Squid tool's title", () => {
+  for (const kind of ["read", "search", "think", "switch_mode", "execute", "edit", "fetch"]) {
+    const { ask, isSquid } = session("github-copilot-cli");
+    isSquid({ sessionUpdate: "tool_call", toolCallId: "k1", title: `${S}-${T}`, kind: "execute", status: "pending", rawInput: {} });
+
+    assert.equal(ask({ options: [{ optionId: "allow_once", kind: "allow_once" }], toolCall: { toolCallId: "k1", title: `${S}-${T}`, kind, status: "pending", rawInput: {} } }).allow, false, kind);
+  }
+});
