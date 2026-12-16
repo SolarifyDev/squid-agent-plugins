@@ -1,0 +1,31 @@
+{
+  "id": "qwen-code",
+  "registryId": "qwen-code",
+  "displayName": "Qwen Code",
+  "detect": {
+    "command": "qwen",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "qwen",
+    "args": [
+      "--acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Qwen Code; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "signIn": {
+    "args": []
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

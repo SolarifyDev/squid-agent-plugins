@@ -1,0 +1,43 @@
+{
+  "id": "github-copilot-cli",
+  "displayName": "GitHub Copilot CLI",
+  "detect": {
+    "command": "copilot",
+    "versionArgs": [
+      "--version"
+    ],
+    "versionPattern": "(\\d+\\.\\d+\\.\\d+)"
+  },
+  "acp": {
+    "command": "copilot",
+    "args": [
+      "--acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true,
+    "env": {
+      "COPILOT_HOME": "{harnessHome}/copilot"
+    }
+  },
+  "localTools": {
+    "args": [
+      "--available-tools=squid-agent-no-local-tools",
+      "--disable-builtin-mcps",
+      "--no-custom-instructions",
+      "--no-ask-user",
+      "--no-auto-update",
+      "--no-remote"
+    ]
+  },
+  "signIn": {
+    "args": [
+      "login"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  },
+  "registryId": "github-copilot-cli"
+}

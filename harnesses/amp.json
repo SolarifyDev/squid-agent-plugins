@@ -1,0 +1,26 @@
+{
+  "id": "amp",
+  "registryId": "amp-acp",
+  "displayName": "Amp",
+  "detect": {
+    "command": "amp-acp",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "amp-acp",
+    "args": []
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Amp; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

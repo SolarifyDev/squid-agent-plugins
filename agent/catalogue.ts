@@ -75,7 +75,7 @@ function noPermissionSkipping(id: unknown, args: string[], field: string): void 
 }
 
 // The values the runner fills in: the harness's own settings directory and the path of the tool the person installed. Nothing else.
-const placeholderPattern = /\{([^{}]*)\}/g;
+const placeholderPattern = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 const knownPlaceholders = new Set(["harnessHome", "toolPath"]);
 
 function onlyKnownPlaceholders(id: unknown, values: string[]): void {

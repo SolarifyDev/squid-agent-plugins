@@ -179,8 +179,13 @@ export class Runner {
     void this.announce(this.halt).catch(() => {});
   }
 
+  // Only tools found on this computer are reported: a listed agent that is not installed is not mentioned at all.
+  private reported(): Detected[] {
+    return [...this.detected.values()].filter((found) => this.deps.catalogue.get(found.id)?.kind !== "listed" || found.executable !== null);
+  }
+
   private body() {
-    return { ...this.deps.identity, harnesses: [...this.detected.values()].map(toHarness) };
+    return { ...this.deps.identity, harnesses: this.reported().map(toHarness) };
   }
 
   private async announce(stop: AbortSignal): Promise<Me | undefined> {
@@ -220,7 +225,7 @@ export class Runner {
 
   private banner(me: Me): void {
     const { out, api, identity } = this.deps;
-    const found = [...this.detected.values()];
+    const found = this.reported();
 
     out.say(`Connected to ${api.server.origin} as ${me.owner}. This computer shows up in Squid as "${identity.name}".`);
     for (const harness of found.filter((f) => f.ready)) out.say(`Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}`);

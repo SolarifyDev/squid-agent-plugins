@@ -1,0 +1,33 @@
+{
+  "id": "auggie",
+  "registryId": "auggie",
+  "displayName": "Auggie",
+  "detect": {
+    "command": "auggie",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "auggie",
+    "args": [
+      "--acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Auggie; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "signIn": {
+    "args": [
+      "login"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

@@ -56,7 +56,7 @@ export async function installAdapter(options: { dataDir: string; descriptor: Des
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "squid-agent-adapter", private: true }));
 
   try {
-    const result = await exec(options.npm ?? (process.platform === "win32" ? "npm.cmd" : "npm"), ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-save", "--save-exact", "--prefix", dir, `${adapter.package}@${adapter.version}`]);
+    const result = await exec(options.npm ?? (process.platform === "win32" ? "npm.cmd" : "npm"), ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--save-exact", "--package-lock", "--prefix", dir, `${adapter.package}@${adapter.version}`]);
     if (result.code !== 0) return failed(dir, `npm could not install ${adapter.package}@${adapter.version}`);
   } catch (error) {
     return failed(dir, `npm could not be run: ${(error as Error).message}`);

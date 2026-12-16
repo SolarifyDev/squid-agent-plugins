@@ -1,0 +1,36 @@
+{
+  "id": "opencode",
+  "registryId": "opencode",
+  "displayName": "OpenCode",
+  "detect": {
+    "command": "opencode",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "opencode",
+    "args": [
+      "acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "env": {
+      "OPENCODE_CONFIG_CONTENT": "{\"permission\":{\"bash\":\"deny\",\"edit\":\"deny\",\"webfetch\":\"deny\"},\"tools\":{\"bash\":false,\"write\":false,\"edit\":false,\"patch\":false,\"read\":false,\"grep\":false,\"glob\":false,\"list\":false,\"webfetch\":false}}"
+    }
+  },
+  "permissions": {},
+  "signIn": {
+    "args": [
+      "auth",
+      "login"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

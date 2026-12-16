@@ -1,0 +1,33 @@
+{
+  "id": "factory-droid",
+  "registryId": "factory-droid",
+  "displayName": "Factory Droid",
+  "detect": {
+    "command": "droid",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "droid",
+    "args": [
+      "exec",
+      "--output-format",
+      "acp-daemon"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Factory Droid; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "signIn": {
+    "args": []
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "id": "grok-build",
+  "registryId": "grok-build",
+  "displayName": "Grok Build",
+  "detect": {
+    "command": "grok",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "grok",
+    "args": [
+      "agent",
+      "stdio"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Grok Build; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "signIn": {
+    "args": [
+      "login"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

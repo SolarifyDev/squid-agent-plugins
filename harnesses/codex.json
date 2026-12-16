@@ -1,0 +1,45 @@
+{
+  "id": "codex",
+  "displayName": "Codex",
+  "detect": {
+    "command": "codex",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "codex",
+    "args": []
+  },
+  "adapter": {
+    "package": "@agentclientprotocol/codex-acp",
+    "version": "2.16.0",
+    "integrity": "sha512-f5s88idNuplfN+nIULVmw3tqGGUlJZQ9gMaprpFOksb+KCx9HJ1BmRKv6XhJ67I3Fw4qVctNWO5W9gxpwKcJ0w==",
+    "bin": "dist/index.js"
+  },
+  "isolation": {
+    "privateHome": true,
+    "env": {
+      "CODEX_HOME": "{harnessHome}/codex",
+      "CODEX_PATH": "{toolPath}"
+    }
+  },
+  "localTools": {
+    "files": [
+      {
+        "path": "codex/config.toml",
+        "content": "web_search = \"disabled\"\nproject_doc_max_bytes = 0\n\n[features]\nshell_tool = false\nunified_exec = false\napps = false\nbrowser_use = false\nbrowser_use_external = false\nbrowser_use_full_cdp_access = false\ncomputer_use = false\nin_app_browser = false\nhooks = false\nmemories = false\ngoals = false\nimage_generation = false\nmulti_agent = false\nplugins = false\nremote_plugin = false\nplugin_sharing = false\nskill_mcp_dependency_install = false\ndaemon_updates = false\nin_app_updates = false\n"
+      }
+    ]
+  },
+  "signIn": {
+    "args": [
+      "login"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  },
+  "registryId": "codex-acp"
+}

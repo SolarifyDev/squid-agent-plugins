@@ -1,0 +1,36 @@
+{
+  "id": "cline",
+  "registryId": "cline",
+  "displayName": "Cline",
+  "detect": {
+    "command": "cline",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "cline",
+    "args": [
+      "--acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true,
+    "env": {
+      "CLINE_DIR": "{harnessHome}/cline"
+    }
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Cline; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "signIn": {
+    "args": [
+      "auth"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

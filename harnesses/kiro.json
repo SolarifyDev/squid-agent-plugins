@@ -1,0 +1,33 @@
+{
+  "id": "kiro",
+  "registryId": "kiro",
+  "displayName": "Kiro",
+  "detect": {
+    "command": "kiro-cli",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "kiro-cli",
+    "args": [
+      "acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Kiro; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "signIn": {
+    "args": [
+      "login"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

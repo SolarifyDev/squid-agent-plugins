@@ -1,6 +1,6 @@
 // The commands a person types: `connect`, `status`, `disconnect`.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname as osHostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -9,7 +9,7 @@ import { SquidApi, ApiError, RunnerRevokedError, CertificateError, assertSafeTls
 import { adapterEntry, adapterDir, installAdapter } from "./adapters.ts";
 import { CheckStore, mayRecheckAutomatically } from "./checks.ts";
 import { runSafetyCheck } from "./check.ts";
-import { detectHarness, signInSpec, type Action, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
+import { buildCatalogue, detectHarness, signInSpec, type Action, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
 import { TokenChannel } from "./channel.ts";
 import { Runner } from "./runner.ts";
 import { HarnessSessions } from "./session.ts";
@@ -108,6 +108,24 @@ async function askOnTerminal(question: string): Promise<string> {
   } finally {
     terminal.close();
   }
+}
+
+// The person's own descriptors: files in <dataDir>/harnesses/*.json, same format as ours. Only a file on this computer; the server can never add or change one.
+// A file that does not parse, or whose id is taken, is left out with a warning, and never weakens anything: it goes through the same engine and the same check.
+export function withOwnDescriptors(base: Catalogue, dataDir: string, warn: (text: string) => void): Catalogue {
+  const folder = join(dataDir, "harnesses");
+  if (!existsSync(folder)) return base;
+
+  let catalogue = base;
+  for (const file of readdirSync(folder).filter((f) => f.endsWith(".json")).sort()) {
+    try {
+      catalogue = buildCatalogue([JSON.parse(readFileSync(join(folder, file), "utf8"))], "own", catalogue);
+    } catch (error) {
+      warn(`${join(folder, file)} was left out: ${(error as Error).message}`);
+    }
+  }
+
+  return catalogue;
 }
 
 export function defaultDeps(out: Out, dataDir: string, catalogue: Catalogue, version: string, proxy: CliDeps["proxy"]): CliDeps {
