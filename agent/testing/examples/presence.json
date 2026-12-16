@@ -1,0 +1,40 @@
+{
+  "request": {
+    "method": "PUT",
+    "path": "/api/v2/assistant-runners/me",
+    "headers": {
+      "X-Squid-Runner-Token": "\u003Crunner-token\u003E"
+    },
+    "body": {
+      "name": "Mars\u0027s MacBook",
+      "platform": "darwin-arm64",
+      "version": "0.1.0",
+      "harnesses": [
+        {
+          "id": "antigravity",
+          "displayName": "Antigravity",
+          "version": "1.5.31",
+          "ready": true,
+          "problem": null
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "data": {
+        "id": "3305f879-95ef-43f6-b1b1-e52988f3f665",
+        "owner": "routing-e2e-5b02373c87214fcc8bf5035bc96ff4ca",
+        "protocol": 1,
+        "minProtocol": 1
+      },
+      "msg": "Success",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": null,
+      "fieldErrors": null
+    }
+  }
+}

@@ -34,9 +34,10 @@ export class ApiError extends Error {
   }
 }
 
+// The server no longer accepts this runner's token: it was revoked (RunnerRevoked) or is not a runner token at all (RunnerTokenInvalid).
 export class RunnerRevokedError extends ApiError {
-  constructor() {
-    super(401, "RunnerRevoked", "This computer's runner was revoked in Squid");
+  constructor(errorKind = "RunnerRevoked") {
+    super(401, errorKind, errorKind === "RunnerRevoked" ? "This computer's runner was revoked in Squid" : "Squid does not accept this computer's runner token");
   }
 }
 
@@ -200,7 +201,7 @@ export class SquidApi {
 
     if (response.status >= 300 && response.status < 400) throw new ApiError(response.status, "Redirected", "Squid answered with a redirect, which the runner does not follow (it would send the token elsewhere). Use the server's final address.");
     if (response.ok) return data;
-    if (response.status === 401 && errorKind === "RunnerRevoked") throw new RunnerRevokedError();
+    if (response.status === 401 && (errorKind === "RunnerRevoked" || errorKind === "RunnerTokenInvalid")) throw new RunnerRevokedError(errorKind);
 
     throw new ApiError(response.status, errorKind ?? "Unknown", `Squid answered ${response.status}${errorKind ? ` ${errorKind}` : ""}${msg && msg !== errorKind ? `: ${msg}` : ""}`, retryAfter(response));
   }

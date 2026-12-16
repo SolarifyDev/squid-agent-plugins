@@ -1,0 +1,31 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v2/assistant-runners/me/runs/00965f5f-bbdc-4255-8d18-592bfc285988/finish",
+    "headers": {
+      "X-Squid-Runner-Token": "\u003Crunner-token\u003E"
+    },
+    "body": {
+      "attempt": 1,
+      "outcome": "completed",
+      "error": null,
+      "usage": {
+        "inputTokens": 120,
+        "outputTokens": 45
+      },
+      "harnessVersion": "1.5.31",
+      "model": "gemini-4-neon-high"
+    }
+  },
+  "response": {
+    "status": 401,
+    "body": {
+      "msg": "This computer was removed in Squid. It can no longer work; pair it again to use it.",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": "RunnerRevoked",
+      "fieldErrors": null
+    }
+  }
+}

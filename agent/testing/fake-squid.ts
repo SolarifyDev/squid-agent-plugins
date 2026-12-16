@@ -123,11 +123,12 @@ export class FakeSquid {
   }
 
   private send(res: ServerResponse, status: number, data: unknown, headers: Record<string, string> = {}): void {
-    res.writeHead(status, { "Content-Type": "application/json", ...headers }).end(JSON.stringify({ code: status, msg: status === 200 ? "success" : "error", data }));
+    res.writeHead(status, { "Content-Type": "application/json", ...headers }).end(JSON.stringify({ data, msg: "Success", code: status, missingPermission: null, suggestedRoles: null, errorKind: null, fieldErrors: null }));
   }
 
   private error(res: ServerResponse, status: number, errorKind: string, headers: Record<string, string> = {}): void {
-    res.writeHead(status, { "Content-Type": "application/json", ...headers }).end(JSON.stringify({ code: status, msg: errorKind, data: null, errorKind }));
+    const messages: Record<string, string> = { RunnerPairingInvalid: "The pairing code is wrong, was already used, or has expired. Make a new one in Squid.", RunnerRevoked: "This computer was removed in Squid. It can no longer work; pair it again to use it.", RunnerTokenInvalid: "The runner token is not valid." };
+    res.writeHead(status, { "Content-Type": "application/json", ...headers }).end(JSON.stringify({ msg: messages[errorKind] ?? errorKind, code: status, missingPermission: null, suggestedRoles: null, errorKind, fieldErrors: null }));
   }
 
   private injected(path: string): Failure | undefined {
@@ -149,7 +150,7 @@ export class FakeSquid {
 
     const match = /^\/api\/v2\/assistant-runners\/me(?:\/(work)|\/runs\/([^/]+)\/(text|heartbeat|finish))?$/.exec(path);
     if (!match) return this.error(res, 404, "NotFound");
-    if (req.headers["x-squid-runner-token"] !== this.runnerToken) return this.error(res, 401, "Unauthorized");
+    if (req.headers["x-squid-runner-token"] !== this.runnerToken) return this.error(res, 401, "RunnerTokenInvalid");
     if (this.revoked) return this.error(res, 401, "RunnerRevoked");
 
     if (match[1] === "work") return void this.work(req, res);

@@ -26,9 +26,6 @@ jobs:
       - name: Lint skills
         run: node scripts/lint-skills.ts
 
-      - name: Bridge tests
-        run: npm test
-
       - name: Generated TOML parses
         run: git ls-files -z '*.toml' | xargs -0 python3 -c 'import sys, tomllib; [tomllib.load(open(f, "rb")) for f in sys.argv[1:]]'
 
@@ -57,6 +54,29 @@ jobs:
         uses: docker://rhysd/actionlint:1.7.12
         with:
           args: -color
+
+  tests:
+    name: Tests (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, node: 22.18 }
+          - { os: ubuntu-24.04, node: 24 }
+          - { os: macos-latest, node: 24 }
+          - { os: windows-latest, node: 24 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Bridge and runner tests
+        run: npm test
 
   squid-deploy:
     runs-on: ubuntu-24.04

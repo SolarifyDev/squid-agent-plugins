@@ -5,6 +5,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentOutputs } from "./bundle-agent.ts";
 
 type Variable = { title: string; description: string; example?: string; secret?: boolean };
 type ServerTemplate = { name: string; url: string; headers: Record<string, string>; variables: Record<string, Variable>; instances: Record<string, string> };
@@ -573,7 +574,7 @@ function readmeOutput(ctx: Context): Output {
 // ── Output ───────────────────────────────────────────────────────────
 
 function buildOutputs(ctx: Context): Map<string, string> {
-  return new Map([...claudeCodeOutputs(ctx), ...codexOutputs(ctx), ...copilotOutputs(ctx), ...cursorOutputs(ctx), ...antigravityOutputs(ctx), ...geminiOutputs(ctx), ...opencodeOutputs(ctx), ...gooseOutputs(ctx), ...clineOutputs(ctx), ...continueOutputs(ctx), readmeOutput(ctx)]);
+  return new Map([...claudeCodeOutputs(ctx), ...codexOutputs(ctx), ...copilotOutputs(ctx), ...cursorOutputs(ctx), ...antigravityOutputs(ctx), ...geminiOutputs(ctx), ...opencodeOutputs(ctx), ...gooseOutputs(ctx), ...clineOutputs(ctx), ...continueOutputs(ctx), readmeOutput(ctx), ...agentOutputs()]);
 }
 
 function ensureWellFormed(outputs: Map<string, string>): void {

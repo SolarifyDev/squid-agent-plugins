@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v2/assistant-runners/pairings",
+    "headers": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "data": {
+        "code": "\u003Cpairing-code\u003E",
+        "expiresAt": "2026-12-16T08:21:35.376286\u002B00:00"
+      },
+      "msg": "Success",
+      "code": "\u003Cpairing-code\u003E",
+      "missingPermission": null,
+      "suggestedRoles": null,
+      "errorKind": null,
+      "fieldErrors": null
+    }
+  }
+}
