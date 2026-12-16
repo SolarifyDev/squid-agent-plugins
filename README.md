@@ -276,7 +276,7 @@ npx github:SolarifyDev/squid-agent-plugins connect --server https://squid.exampl
 
 It prints what it connected to, as whom, which AI tools are ready, and when each question starts and ends. Press Ctrl-C to stop. Later runs need no code: `npx github:SolarifyDev/squid-agent-plugins connect --server https://squid.example.com`. `squid-agent status` shows the connection and `squid-agent disconnect` forgets it (then remove the computer in Squid too).
 
-- The tool runs with its own settings (never your "always allow" rules), in an empty folder, with a short list of environment variables. It may use only the Squid tools of the run it is answering; files, shell, browser and web requests are refused.
+- The tool runs with its own settings directory under squid-agent's data folder (none of your "always allow" rules, MCP servers, plugins, hooks or skills), in an empty folder, with a short list of environment variables. If it looks signed out there, squid-agent says the exact sign-in command for that directory. It may use only the Squid tools of the run it is answering; files, shell, browser and web requests are refused.
 - The runner token is kept in the system keychain (macOS `security`, Windows Credential Manager, Linux `secret-tool`) or, when there is none, in a file only you can read. No secret is ever put on a command line.
 - Certificates are always checked and there is no option to skip that. `http://` to a computer that is not this one gives a warning.
 - Each AI tool is described by a file in `harnesses/`. `dist/squid-agent.js` is generated from `agent/` by `npm run generate`.
