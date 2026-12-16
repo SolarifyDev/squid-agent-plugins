@@ -392,7 +392,11 @@ export async function statusCommand(_args: Parsed, deps: CliDeps): Promise<numbe
   out.say(`Computer: ${config.name}`);
 
   const found = await Promise.all(deps.catalogue.all().map((d) => detectAndProbe(deps, d)));
-  for (const harness of found) out.say(harness.ready ? `Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}` : `Not ready: ${harness.displayName} (${harness.problem})`);
+  for (const harness of found.filter((f) => f.ready || f.executable !== null || deps.catalogue.get(f.id)?.kind !== "listed")) {
+    out.say(harness.ready ? `Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}` : `Not ready: ${harness.displayName} (${harness.problem})`);
+    if (harness.action === "sign-in") out.say(`  To fix: ${runCommand} sign-in ${harness.id}`);
+    if (harness.action === "check" || harness.action === "install-adapter") out.say(`  To fix: ${runCommand} check ${harness.id}`);
+  }
 
   return askServer(deps, config, found);
 }
@@ -401,8 +405,13 @@ async function detectAndProbe(deps: CliDeps, descriptor: Descriptor): Promise<Aw
   const installed = await detectHarness(descriptor, deps.env);
   if (!installed.ready || !installed.executable) return installed;
 
+  const needed = prerequisiteFor(deps, descriptor);
+  if (needed) return { ...installed, ready: false, action: needed.action, problem: needed.problem };
+
   const probe = await probeFor(deps)(descriptor, installed.executable);
-  return probe.ok ? installed : { ...installed, ready: false, needsSignIn: probe.signedOut, problem: probe.signedOut ? notSignedInProblem : `Could not start: ${probe.message}` };
+  if (!probe.ok) return { ...installed, ready: false, needsSignIn: probe.signedOut, action: probe.signedOut ? "sign-in" : null, problem: probe.signedOut ? notSignedInProblem : `Could not start: ${probe.message}` };
+
+  return checkedFor(deps, descriptor, installed) ? installed : { ...installed, ready: false, action: "check", problem: "Safety check needed" };
 }
 
 async function askServer(deps: CliDeps, config: Config, found: Awaited<ReturnType<typeof detectHarness>>[]): Promise<number> {

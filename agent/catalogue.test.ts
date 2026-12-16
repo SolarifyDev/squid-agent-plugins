@@ -1,10 +1,11 @@
 // The harness catalogue is data: how to detect a harness, start it, isolate it, give it a system prompt, and what it supports.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname, parse } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseDescriptor, buildCatalogue, launchSpec, signInHint, detectHarness, resolveExecutable, systemPromptParams, type Descriptor } from "./catalogue.ts";
+import { parseDescriptor, buildCatalogue, launchSpec, writeHarnessFiles, signInHint, detectHarness, resolveExecutable, systemPromptParams, type Descriptor } from "./catalogue.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const harnessDir = join(here, "..", "harnesses");
@@ -173,4 +174,28 @@ test("resolveExecutable finds a command on PATH and nothing for a name that is n
 
 test("the descriptor's own command cannot be a path chosen by anything but the descriptor", () => {
   assert.throws(() => parseDescriptor(variant((d) => (d.detect.command = ""))), /command/);
+});
+
+// ── Files a descriptor writes into the harness's own directory ───────
+
+test("a settings file a descriptor writes stays inside the harness's own directory", () => {
+  for (const path of ["../outside.txt", "/etc/passwd", "a/../../b", "C:\\x"]) {
+    if (path === "C:\\x" && process.platform !== "win32") continue;
+    assert.throws(() => parseDescriptor(variant((d) => (d.localTools = { files: [{ path, content: "x" }] }))), /inside the harness's own directory/, path);
+  }
+});
+
+test("the files are written with the placeholders filled in, privately", () => {
+  const home = mkdtempSync(join(tmpdir(), "sqa-home-"));
+  const d = parseDescriptor(variant((x) => (x.localTools = { files: [{ path: "cfg/settings.json", content: '{"dir":"{harnessHome}","tool":"{toolPath}"}' }] })));
+
+  writeHarnessFiles(d, home, "/bin/tool");
+
+  assert.equal(readFileSync(join(home, "cfg", "settings.json"), "utf8"), `{"dir":"${home}","tool":"/bin/tool"}`);
+});
+
+test("a private home points HOME and every per-user folder into the harness's own directory", () => {
+  const spec = launchSpec(parseDescriptor(variant((x) => (x.isolation = { privateHome: true }))), "/bin/tool", "/data/harness/x");
+
+  for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) assert.ok(spec.env[name].startsWith(join("/data/harness/x", "home")), name);
 });

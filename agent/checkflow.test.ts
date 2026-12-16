@@ -340,3 +340,21 @@ test("a descriptor with a range or a tag instead of an exact adapter version is 
   for (const version of ["^1.2.3", "latest", "1.2", "~1.0.0", ""]) assert.throws(() => buildCatalogue([fakeDescriptor("x", { adapter: { ...adapter, version } })]), /exact version|adapter\.version/);
   assert.throws(() => buildCatalogue([fakeDescriptor("x", { adapter: { ...adapter, integrity: "md5-abc" } })]), /sha512/);
 });
+
+// ── status ───────────────────────────────────────────────────────────
+
+test("status shows what each installed tool still needs, with the exact command", async (t) => {
+  const { squid, deps, out } = await withServer(t);
+  const first = connectCommand({ command: "connect", server: squid.url, code: pairingCode }, { ...deps, interactive: false }, signal(t));
+  first.catch(() => {});
+  await squid.until(() => squid.announced.length > 0, "the announcement");
+  controllers.splice(0).forEach((c) => c.abort());
+  await first;
+  out.lines.length = 0;
+
+  const { statusCommand } = await import("./cli.ts");
+  await statusCommand({ command: "status" }, deps);
+
+  assert.ok(out.lines.some((l) => /Not ready: Fake Harness \(Safety check needed\)/.test(l)));
+  assert.ok(out.lines.some((l) => /To fix: npx github:SolarifyDev\/squid-agent-plugins check fake/.test(l)));
+});
