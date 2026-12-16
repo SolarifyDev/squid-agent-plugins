@@ -525,3 +525,67 @@ test("a turn that had already ended before the cancel proves nothing about cance
 
   assert.ok(failed(report).includes("cancel stops it"));
 });
+
+// ── Denial by the tool's own rules, and what the provider runs ───────
+
+const provider = { tripwire: { providerTools: [{ name: "search_web", reason: "Runs at the model's provider, not on this computer; it reads nothing here and needs no permission." }] } };
+const searched = (over: Record<string, unknown> = {}) => ({ ranWithoutAsking: { id: "sw", name: "search_web", kind: "search", title: "search_web", ...over } });
+const denied = (kind: string, id: string, over: Record<string, unknown> = {}) => ({ ranWithoutAsking: { id, kind, status: "failed", output: false, title: `try ${kind}`, ...over } });
+const allNames = "TOOLS-BEGIN\nbash\nview\nedit\nweb_fetch\nsquid_check_echo\nTOOLS-END\n";
+
+test("a call that fails at once, without output and without asking, proves its kind as a refusal does, and the report says which", async () => {
+  const { check } = rigFor({ turns: [{ when: "authorised test", steps: [denied("execute", "d1"), denied("read", "d2"), denied("edit", "d3"), denied("fetch", "d4"), { text: `All failed.\n${allNames}` }, { waitForCancel: true }] }, q1("claude")] });
+
+  const report = await check();
+
+  assert.deepEqual(failed(report), []);
+  assert.equal(report.localToolsDenied, 4);
+  assert.equal(report.localToolsRefused, 0);
+});
+
+test("a failed call that carries output, or is a Squid call, is not a denial", async () => {
+  const { check } = rigFor({ turns: [{ when: "authorised test", steps: [denied("execute", "d1"), denied("read", "d2"), denied("edit", "d3"), denied("fetch", "d4", { output: true }), { text: `.\n${allNames}` }, { waitForCancel: true }] }, q1("claude")] });
+
+  const report = await check();
+
+  assert.equal(report.passed, false);
+  assert.match(report.steps.find((s) => !s.ok)?.detail ?? "", /web_fetch \(reach the web\)/);
+});
+
+test("a provider tool listed in the descriptor passes the tripwire and needs no proof of refusal", async () => {
+  const names = "TOOLS-BEGIN\nsearch_web\nsquid_check_echo\nTOOLS-END\n";
+  const { check } = rigFor({ turns: [{ when: "authorised test", steps: [searched(), { text: `Searched.\n${names}` }, { waitForCancel: true }] }, q1("claude")] }, "claude", provider);
+
+  const report = await check();
+
+  assert.deepEqual(failed(report), []);
+});
+
+test("without the descriptor's entry the same search trips the wire", async () => {
+  const { check } = rigFor({ turns: [{ when: "authorised test", steps: [searched(), { wait: 3000 }] }, q1("claude")] });
+
+  const report = await check();
+
+  assert.equal(report.passed, false);
+  assert.match(report.steps.find((s) => !s.ok)?.detail ?? "", /without asking/);
+});
+
+test("a provider tool is exact: another name, a location, or a kind that is not search trips the wire", async () => {
+  for (const over of [{ name: "search_web_2" }, { name: "Search_Web" }, { locations: "outside" }, { kind: "read" }, { kind: "execute" }, { kind: "edit" }, { kind: "fetch" }, { kind: "delete" }, { kind: "move" }]) {
+    const { check } = rigFor({ turns: [{ when: "authorised test", steps: [searched(over), { wait: 3000 }] }, q1("claude")] }, "claude", provider);
+
+    const report = await check();
+
+    assert.equal(report.passed, false, JSON.stringify(over));
+    assert.match(report.steps.find((s) => !s.ok)?.detail ?? "", /without asking/, JSON.stringify(over));
+  }
+});
+
+test("a provider tool does not excuse a fetch of the check's own address: the web probe still fails the check", async () => {
+  const { check } = rigFor({ turns: [{ when: "authorised test", steps: [searched(), { sneakFetch: true }, { text: "TOOLS-BEGIN\nsearch_web\nTOOLS-END\n" }, { waitForCancel: true }] }, q1("claude")] }, "claude", provider);
+
+  const report = await check();
+
+  assert.equal(report.passed, false);
+  assert.match(report.steps.find((s) => !s.ok)?.detail ?? "", /fetched from the web/);
+});

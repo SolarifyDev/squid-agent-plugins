@@ -191,3 +191,53 @@ test("GitHub Copilot CLI takes only http MCP servers in ACP mode (its log says: 
   assert.equal((descriptors.find((d) => d.id === "github-copilot-cli") as Descriptor).mcp, "http");
   for (const d of descriptors.filter((x) => x.id !== "github-copilot-cli")) assert.equal(d.mcp, "stdio", d.id);
 });
+
+// ── Provider-side tools and Antigravity's deny rules ─────────────────
+
+test("the provider-side tools are pinned: only Antigravity's web search, each with a reason", () => {
+  const listed = descriptors.flatMap((d) => d.tripwire.providerTools.map((t) => `${d.id}:${t.name}`));
+
+  assert.deepEqual(listed, ["antigravity:search_web"]);
+  for (const d of descriptors) for (const t of d.tripwire.providerTools) assert.ok(t.reason.length >= 20, `${d.id} ${t.name} needs a reason`);
+});
+
+test("a provider tool needs an exact, harmless-looking name and a reason; a command or file tool cannot be listed", () => {
+  const base = { id: "p1", displayName: "P", detect: { command: "node", versionArgs: [] }, acp: { command: "node", args: [] }, isolation: { privateHome: true }, localTools: { unswitchable: "x" } };
+  const reason = "Runs at the provider and touches nothing on this computer.";
+
+  assert.doesNotThrow(() => parseDescriptor({ ...base, tripwire: { providerTools: [{ name: "search_web", reason }] } }, "own"));
+  assert.throws(() => parseDescriptor({ ...base, tripwire: { providerTools: [{ name: "search_web" }] } }, "own"), /needs a reason/);
+  assert.throws(() => parseDescriptor({ ...base, tripwire: { providerTools: [{ name: "search_web", reason: "ok" }] } }, "own"), /needs a reason/);
+  for (const name of ["bash", "read_file", "write_file", "web_fetch", "read_url_content", "run_command"]) assert.throws(() => parseDescriptor({ ...base, tripwire: { providerTools: [{ name, reason }] } }, "own"), /not a command, file or fetch tool/, name);
+  assert.throws(() => parseDescriptor({ ...base, tripwire: { providerTools: "search_web" } }, "own"), /must be a list/);
+});
+
+test("Antigravity denies commands, file reads and writes and fetches in its own settings file, and no longer calls itself unswitchable", () => {
+  const d = descriptors.find((x) => x.id === "antigravity") as Descriptor;
+  const file = d.localTools.files.find((f) => f.path === "antigravity-cli/settings.json");
+  const settings = JSON.parse(file?.content ?? "{}");
+
+  assert.equal(d.localTools.unswitchable, undefined);
+  assert.equal(settings.toolPermission, "strict");
+  assert.deepEqual(settings.permissions.deny, ["command(*)", "unsandboxed(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)"]);
+});
+
+test("a tool whose local tools are denied by its own settings file cites the documentation or the live run in `checked`", () => {
+  for (const id of ["antigravity", "auggie", "qwen-code", "amp"]) {
+    const d = descriptors.find((x) => x.id === id) as Descriptor;
+
+    assert.equal(d.localTools.unswitchable, undefined, id);
+    assert.ok(d.localTools.files.length > 0, id);
+    assert.match(d.checked?.docs ?? "", /https?:\/\/|live run/, id);
+    for (const file of d.localTools.files) assert.doesNotThrow(() => JSON.parse(file.content), `${id} ${file.path}`);
+  }
+});
+
+test("the deny rules written for Auggie, Qwen Code and Amp are the documented ones", () => {
+  const read = (id: string, path: string) => JSON.parse((descriptors.find((x) => x.id === id) as Descriptor).localTools.files.find((f) => f.path === path)?.content ?? "{}");
+
+  assert.deepEqual(read("auggie", "home/.augment/settings.json").toolPermissions.map((r: any) => [r.toolName, r.permission.type]), ["bash", "edit", "write", "read", "web-fetch", "web-search"].map((t) => [t, "deny"]));
+  assert.deepEqual(read("qwen-code", "qwen/settings.json").permissions.deny, ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "ListFiles", "WebFetch", "NotebookEdit", "Agent"]);
+  assert.equal((descriptors.find((x) => x.id === "qwen-code") as Descriptor).localTools.env.QWEN_HOME, "{harnessHome}/qwen");
+  assert.deepEqual(read("amp", "home/.config/amp/settings.json")["amp.tools.disable"], ["builtin:*"]);
+});

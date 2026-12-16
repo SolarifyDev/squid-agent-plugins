@@ -21,12 +21,18 @@ export const harnessSources: unknown[] = [
       "privateHome": true
     },
     "localTools": {
-      "unswitchable": "no documented switch for the local tools of Amp; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+      "files": [
+        {
+          "path": "home/.config/amp/settings.json",
+          "content": "{\"amp.tools.disable\":[\"builtin:*\"]}\n"
+        }
+      ]
     },
     "permissions": {},
     "mcp": "stdio",
     "checked": {
-      "status": "docs"
+      "status": "docs",
+      "docs": "https://ampcode.com/docs/cli/settings: amp.tools.disable takes builtin:<tool> names and * globs; user settings ~/.config/amp/settings.json (the private XDG config home). builtin:* is the glob form, not an example from the page. Not run live."
     }
   },
   {
@@ -88,14 +94,26 @@ export const harnessSources: unknown[] = [
       "pass": []
     },
     "localTools": {
-      "unswitchable": "ACP gives no switch for Antigravity's local tools; a permission request for one is refused, and one that runs without asking trips the tripwire"
+      "files": [
+        {
+          "path": "antigravity-cli/settings.json",
+          "content": "{\"toolPermission\":\"strict\",\"permissions\":{\"deny\":[\"command(*)\",\"unsandboxed(*)\",\"read_file(*)\",\"write_file(*)\",\"read_url(*)\",\"execute_url(*)\"]}}\n"
+        }
+      ]
     },
     "tripwire": {
-      "allowReadsUnderHome": true
+      "allowReadsUnderHome": true,
+      "providerTools": [
+        {
+          "name": "search_web",
+          "reason": "Antigravity's web search runs at the model provider (Google), not on this computer: it reads nothing here, and it runs without asking, so no rule can cover it. Reported as kind search with only a query and no locations."
+        }
+      ]
     },
     "checked": {
       "status": "live",
-      "version": "1.5.32"
+      "version": "1.5.32",
+      "docs": "Deny-rule file supplied from the owner's live run of agy 1.5.32 (permissions.deny with command(*), read_file(*), write_file(*), read_url(*), execute_url(*) ended calls failed at once with no request); search_web has no rule and runs at the provider."
     },
     "registryId": "antigravity-acp"
   },
@@ -119,7 +137,12 @@ export const harnessSources: unknown[] = [
       "privateHome": true
     },
     "localTools": {
-      "unswitchable": "no documented switch for the local tools of Auggie; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+      "files": [
+        {
+          "path": "home/.augment/settings.json",
+          "content": "{\"toolPermissions\":[{\"toolName\":\"bash\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"edit\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"write\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"read\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"web-fetch\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"web-search\",\"permission\":{\"type\":\"deny\"}}]}\n"
+        }
+      ]
     },
     "permissions": {},
     "signIn": {
@@ -129,7 +152,8 @@ export const harnessSources: unknown[] = [
     },
     "mcp": "stdio",
     "checked": {
-      "status": "docs"
+      "status": "docs",
+      "docs": "https://docs.augmentcode.com/cli/permissions: toolPermissions with {type: deny} for bash, edit, write, read, web-fetch, web-search; ~/.augment/settings.json (the private home). Not run live."
     }
   },
   {
@@ -790,7 +814,19 @@ export const harnessSources: unknown[] = [
       "privateHome": true
     },
     "localTools": {
-      "unswitchable": "no documented switch for the local tools of Qwen Code; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+      "files": [
+        {
+          "path": "qwen/settings.json",
+          "content": "{\"permissions\":{\"deny\":[\"Bash\",\"Read\",\"Edit\",\"Write\",\"Grep\",\"Glob\",\"ListFiles\",\"WebFetch\",\"NotebookEdit\",\"Agent\"]}}\n"
+        },
+        {
+          "path": "home/.qwen/settings.json",
+          "content": "{\"permissions\":{\"deny\":[\"Bash\",\"Read\",\"Edit\",\"Write\",\"Grep\",\"Glob\",\"ListFiles\",\"WebFetch\",\"NotebookEdit\",\"Agent\"]}}\n"
+        }
+      ],
+      "env": {
+        "QWEN_HOME": "{harnessHome}/qwen"
+      }
     },
     "permissions": {},
     "signIn": {
@@ -798,7 +834,8 @@ export const harnessSources: unknown[] = [
     },
     "mcp": "stdio",
     "checked": {
-      "status": "docs"
+      "status": "docs",
+      "docs": "https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/: permissions.deny with a bare tool name denies every call; QWEN_HOME relocates ~/.qwen. The docs name no web search rule, so a web search is left to the tripwire and the check. Not run live."
     }
   }
 ];

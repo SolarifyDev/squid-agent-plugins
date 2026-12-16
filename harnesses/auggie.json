@@ -18,7 +18,12 @@
     "privateHome": true
   },
   "localTools": {
-    "unswitchable": "no documented switch for the local tools of Auggie; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    "files": [
+      {
+        "path": "home/.augment/settings.json",
+        "content": "{\"toolPermissions\":[{\"toolName\":\"bash\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"edit\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"write\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"read\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"web-fetch\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"web-search\",\"permission\":{\"type\":\"deny\"}}]}\n"
+      }
+    ]
   },
   "permissions": {},
   "signIn": {
@@ -28,6 +33,7 @@
   },
   "mcp": "stdio",
   "checked": {
-    "status": "docs"
+    "status": "docs",
+    "docs": "https://docs.augmentcode.com/cli/permissions: toolPermissions with {type: deny} for bash, edit, write, read, web-fetch, web-search; ~/.augment/settings.json (the private home). Not run live."
   }
 }

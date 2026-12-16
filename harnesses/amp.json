@@ -16,11 +16,17 @@
     "privateHome": true
   },
   "localTools": {
-    "unswitchable": "no documented switch for the local tools of Amp; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    "files": [
+      {
+        "path": "home/.config/amp/settings.json",
+        "content": "{\"amp.tools.disable\":[\"builtin:*\"]}\n"
+      }
+    ]
   },
   "permissions": {},
   "mcp": "stdio",
   "checked": {
-    "status": "docs"
+    "status": "docs",
+    "docs": "https://ampcode.com/docs/cli/settings: amp.tools.disable takes builtin:<tool> names and * globs; user settings ~/.config/amp/settings.json (the private XDG config home). builtin:* is the glob form, not an example from the page. Not run live."
   }
 }

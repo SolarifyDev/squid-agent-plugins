@@ -57,14 +57,26 @@
     "pass": []
   },
   "localTools": {
-    "unswitchable": "ACP gives no switch for Antigravity's local tools; a permission request for one is refused, and one that runs without asking trips the tripwire"
+    "files": [
+      {
+        "path": "antigravity-cli/settings.json",
+        "content": "{\"toolPermission\":\"strict\",\"permissions\":{\"deny\":[\"command(*)\",\"unsandboxed(*)\",\"read_file(*)\",\"write_file(*)\",\"read_url(*)\",\"execute_url(*)\"]}}\n"
+      }
+    ]
   },
   "tripwire": {
-    "allowReadsUnderHome": true
+    "allowReadsUnderHome": true,
+    "providerTools": [
+      {
+        "name": "search_web",
+        "reason": "Antigravity's web search runs at the model provider (Google), not on this computer: it reads nothing here, and it runs without asking, so no rule can cover it. Reported as kind search with only a query and no locations."
+      }
+    ]
   },
   "checked": {
     "status": "live",
-    "version": "1.5.32"
+    "version": "1.5.32",
+    "docs": "Deny-rule file supplied from the owner's live run of agy 1.5.32 (permissions.deny with command(*), read_file(*), write_file(*), read_url(*), execute_url(*) ended calls failed at once with no request); search_web has no rule and runs at the provider."
   },
   "registryId": "antigravity-acp"
 }

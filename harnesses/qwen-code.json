@@ -18,7 +18,19 @@
     "privateHome": true
   },
   "localTools": {
-    "unswitchable": "no documented switch for the local tools of Qwen Code; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    "files": [
+      {
+        "path": "qwen/settings.json",
+        "content": "{\"permissions\":{\"deny\":[\"Bash\",\"Read\",\"Edit\",\"Write\",\"Grep\",\"Glob\",\"ListFiles\",\"WebFetch\",\"NotebookEdit\",\"Agent\"]}}\n"
+      },
+      {
+        "path": "home/.qwen/settings.json",
+        "content": "{\"permissions\":{\"deny\":[\"Bash\",\"Read\",\"Edit\",\"Write\",\"Grep\",\"Glob\",\"ListFiles\",\"WebFetch\",\"NotebookEdit\",\"Agent\"]}}\n"
+      }
+    ],
+    "env": {
+      "QWEN_HOME": "{harnessHome}/qwen"
+    }
   },
   "permissions": {},
   "signIn": {
@@ -26,6 +38,7 @@
   },
   "mcp": "stdio",
   "checked": {
-    "status": "docs"
+    "status": "docs",
+    "docs": "https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/: permissions.deny with a bare tool name denies every call; QWEN_HOME relocates ~/.qwen. The docs name no web search rule, so a web search is left to the tripwire and the check. Not run live."
   }
 }

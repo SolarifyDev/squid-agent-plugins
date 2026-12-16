@@ -360,7 +360,7 @@ async function runCheckFlow(deps: CliDeps, descriptor: Descriptor, installed: De
   store.attempted(descriptor.id);
 
   const report = await runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, cancelCeilingMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 8, cancelWaitMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 6, progress: (text) => deps.out.say(`  ${text}`) });
-  if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, unknownTools: report.unknownTools, localToolsRefused: report.localToolsRefused, questions: report.questions, transport: report.transport });
+  if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, unknownTools: report.unknownTools, localToolsRefused: report.localToolsRefused, localToolsDenied: report.localToolsDenied, questions: report.questions, transport: report.transport });
 
   // The steps were printed as they happened; this is the one verdict, with what to do.
   deps.out.say(report.passed ? `${descriptor.displayName} passed the safety check (${report.questions} questions) and can answer in Squid.` : `${descriptor.displayName} did NOT pass the safety check (${report.questions} questions), so it will not answer in Squid on this computer. The line marked FAILED above says why; if it says the model declined or did not try, run \`${runCommand} check ${descriptor.id}\` again.`);

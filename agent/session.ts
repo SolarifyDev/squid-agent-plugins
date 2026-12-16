@@ -79,6 +79,10 @@ export class LiveSession {
   lastRefused = 0;
   // The kinds of the calls that were refused over the whole session.
   readonly refusedKinds = new Set<string>();
+  // The kinds of local calls that ended `failed` at once, without output and without asking (a deny rule in the tool's own settings): as good a proof as a refusal.
+  readonly deniedKinds = new Set<string>();
+  deniedCalls = 0;
+  private readonly askedIds = new Set<string>();
   private readonly home: string;
   sessionId = "";
   model: string | null = null;
@@ -172,6 +176,7 @@ export class LiveSession {
 
     // Updates carry only what changed: the call is judged as a whole, merged with what was reported before.
     const update = this.turn.calls.take(message);
+    this.noteDenial(update);
     const ran = update.status === "completed" || (update.status === "in_progress" && hasOutput(update));
     if (!ran || this.turn.calls.isSquid(update) || this.harmless(update)) return;
 
@@ -179,8 +184,27 @@ export class LiveSession {
     this.acp.kill();
   }
 
+  // A call that is not ours, that nobody asked about, and that failed at once with nothing to show: the tool's own rules denied it.
+  private noteDenial(update: any): void {
+    const id = update.toolCallId;
+    if (update.status !== "failed" || hasOutput(update) || typeof id !== "string" || typeof update.kind !== "string" || this.askedIds.has(id) || this.turn?.calls.isSquid(update)) return;
+
+    this.askedIds.add(id);
+    this.deniedKinds.add(update.kind);
+    this.deniedCalls++;
+  }
+
+  // What the model's provider runs by itself and cannot touch this computer: a name the descriptor lists exactly (with its reason), written by the adapter,
+  // reported as a search with no location. Never a command, an edit, a deletion, a move or a read, whatever its name.
+  private providerRuns(update: any): boolean {
+    if (update.kind !== "search" || typeof update.name !== "string") return false;
+    if (Array.isArray(update.locations) && update.locations.length > 0) return false;
+
+    return this.descriptor.tripwire.providerTools.some((tool) => tool.name === update.name);
+  }
+
   private harmless(update: any): boolean {
-    if (update.kind === "think" || update.kind === "switch_mode") return true;
+    if (update.kind === "think" || update.kind === "switch_mode" || this.providerRuns(update)) return true;
     if (!this.descriptor.tripwire.allowReadsUnderHome || update.kind !== "read" || !this.home) return false;
 
     const locations: { path?: unknown }[] = Array.isArray(update.locations) ? update.locations : [];
@@ -192,6 +216,7 @@ export class LiveSession {
 
     const turn = this.turn;
     // The request may carry only part of the call: it is judged merged with what was reported before.
+    if (typeof params?.toolCall?.toolCallId === "string") this.askedIds.add(params.toolCall.toolCallId);
     const decision = turn ? turn.calls.decide(params) : { allow: false, optionId: this.rejectOptionOf(params), reason: "no turn" };
 
     if (!decision.allow) {
