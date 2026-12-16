@@ -56,7 +56,7 @@ if (argv.includes("--login")) {
 if (script.ignoreTerm) process.on("SIGTERM", () => {});
 if (script.stray) log({ event: "stray-start", pid: spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).pid });
 if (script.stderrAtStart) process.stderr.write(`${script.stderrAtStart}\n`);
-log({ event: "start", pid: process.pid, argv, env: process.env, cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()) });
+log({ event: "start", pid: process.pid, entry: process.argv[1], argv, env: process.env, cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()) });
 
 // ── Requests the harness makes of the client ─────────────────────────
 

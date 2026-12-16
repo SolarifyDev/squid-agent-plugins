@@ -333,7 +333,7 @@ test("with --yes the adapter is installed, the harness is started through it, an
   assert.equal(npm.calls.length, 1);
   assert.equal(store.valid(descriptor, { version: "9.9.9" }), true);
   assert.ok(readFileSync(join(adapterDir(deps.dataDir, descriptor), "installed.json"), "utf8").includes("1.2.3"));
-  assert.ok(harness.of("start")[0].argv[1].includes(join("adapters", "fake", "1.2.3")), "the harness was started from the adapter's own folder");
+  assert.ok(harness.of("start")[0].entry.includes(join("adapters", "fake", "1.2.3")), "the harness was started from the adapter's own folder");
 });
 
 test("a descriptor with a range or a tag instead of an exact adapter version is refused", () => {
