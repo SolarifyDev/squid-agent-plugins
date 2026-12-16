@@ -48,7 +48,7 @@ export function withoutElicitation(reply: Reply): Reply {
 
 // ── The runner's channel ─────────────────────────────────────────────
 
-type State = { current: Credentials | null; secrets: string[] };
+type State = { current: Credentials | null; secrets: string[]; report?: (tools: string[]) => void };
 
 function connectChannel(address: string, nonce: string, state: State, onClosed: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -62,7 +62,11 @@ function connectChannel(address: string, nonce: string, state: State, onClosed: 
 
     lines.on("line", (line) => {
       const message = JSON.parse(line);
-      if (message.ok) return void ((welcomed = true), resolve());
+      if (message.ok) {
+        welcomed = true;
+        state.report = (tools) => void socket.write(`${JSON.stringify({ tools })}\n`);
+        return resolve();
+      }
 
       if ("credentials" in message) {
         state.current = message.credentials ?? null;
@@ -91,6 +95,10 @@ function hooksFor(origin: string, state: State, protocolVersion: () => string | 
     },
     // Squid never asks the person through the harness; if a server ever tries, the answer is "decline" and the harness never hears of it.
     intercept: (message) => {
+      // The tool names the server lists are told to the runner: only those can be recognised as Squid tools.
+      const listed = (message as { result?: { tools?: unknown } }).result?.tools;
+      if (Array.isArray(listed)) state.report?.(listed.map((tool: { name?: unknown }) => tool?.name).filter((name): name is string => typeof name === "string"));
+
       if (message.method !== "elicitation/create") return false;
 
       if (message.id !== undefined) void post({ jsonrpc: "2.0", id: message.id, result: { action: "decline" } } as Message).catch(() => {});

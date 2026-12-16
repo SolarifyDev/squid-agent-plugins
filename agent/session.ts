@@ -4,8 +4,9 @@
 // A process in use stays alive; an idle one is closed after a few minutes and a later run loads the session again.
 
 import { AcpClient, AcpError, AcpExitError } from "./acp.ts";
-import { launchSpec, systemPromptParams, type Catalogue, type Descriptor } from "./catalogue.ts";
-import { harnessEnvironment } from "./env.ts";
+import { systemPromptParams, type Catalogue, type Descriptor } from "./catalogue.ts";
+import { buildLaunch } from "./launch.ts";
+import { resolve as resolvePath, sep } from "node:path";
 import { decidePermission, isSquidTool, newServerName, type PermissionContext } from "./permissions.ts";
 import { assertGuid, createWorkdir, harnessHomeOf, removeWorkdir } from "./workdir.ts";
 import { AbortedError } from "./api.ts";
@@ -30,6 +31,13 @@ export type SessionsDeps = {
 
 const defaultIdleMs = 5 * 60_000;
 
+// A tool ran by itself, without asking: it does not ask, so it is stopped (see LiveSession.tripwire).
+export class TripwireError extends Error {
+  constructor() {
+    super("The tool ran something on this computer without asking, so it was stopped");
+  }
+}
+
 // A harness gets this long to answer initialize, session/new or session/load; the turn itself has no time limit.
 export class StartTimeoutError extends Error {
   static readonly defaultMs = 60_000;
@@ -44,6 +52,10 @@ export const nudgeText = "Only Squid's tools exist here: there are no files, she
 
 // ── A live session ───────────────────────────────────────────────────
 
+function hasOutput(update: any): boolean {
+  return (update.rawOutput !== undefined && update.rawOutput !== null && update.rawOutput !== "") || (Array.isArray(update.content) && update.content.length > 0);
+}
+
 type TurnState = { permissions: PermissionContext; refused: number; textChars: number; onText: (text: string) => void; beforeTool: () => Promise<void> };
 
 export class LiveSession {
@@ -51,6 +63,8 @@ export class LiveSession {
   readonly descriptor: Descriptor;
   readonly workdir: string;
   readonly serverName = newServerName();
+  tripped: TripwireError | undefined;
+  private readonly home: string;
   sessionId = "";
   model: string | null = null;
   idleTimer: NodeJS.Timeout | undefined;
@@ -63,7 +77,8 @@ export class LiveSession {
   private readonly killWaitMs: number;
   private readonly onRefused: (conversationId: string, toolName: string) => void;
 
-  constructor(conversationId: string, descriptor: Descriptor, workdir: string, onRefused: (conversationId: string, toolName: string) => void, killGraceMs = 3000) {
+  constructor(conversationId: string, descriptor: Descriptor, workdir: string, onRefused: (conversationId: string, toolName: string) => void, killGraceMs = 3000, home = "") {
+    this.home = home;
     this.killWaitMs = killGraceMs * 2 + 2000;
     this.conversationId = conversationId;
     this.descriptor = descriptor;
@@ -116,12 +131,37 @@ export class LiveSession {
     if (method !== "session/update" || this.loading || params?.sessionId !== this.sessionId) return;
 
     const update = params.update;
+    if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") this.tripwire(update);
     // A harness that calls a Squid tool without asking: the text before it goes out now, though the call itself cannot be held back.
     if (update?.sessionUpdate === "tool_call" && this.turn && isSquidTool(update, this.turn.permissions)) void this.turn.beforeTool().catch(() => {});
     if (update?.sessionUpdate !== "agent_message_chunk" || update.content?.type !== "text" || typeof update.content.text !== "string") return;
 
     this.turn?.onText(update.content.text);
     if (this.turn) this.turn.textChars += update.content.text.length;
+  }
+
+  private permissionContext(): PermissionContext {
+    return { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: this.turn?.permissions.seen ?? new Set(), tools: this.link.tools, nameFields: this.descriptor.permissions.nameFields };
+  }
+
+  // A tool call that is not one of the run's Squid tools and still RUNS (output, or finished) was never allowed by us: the tool does not ask.
+  // It is stopped at once. Harmless internal things (thinking, a mode change, and for a tool that reads its own tool definitions, reads inside its own directory) are a short explicit list.
+  private tripwire(update: any): void {
+    if (this.tripped || this.loading || !this.turn) return;
+
+    const ran = update.status === "completed" || (update.status === "in_progress" && hasOutput(update));
+    if (!ran || isSquidTool(update, this.permissionContext()) || this.harmless(update)) return;
+
+    this.tripped = new TripwireError();
+    this.acp.kill();
+  }
+
+  private harmless(update: any): boolean {
+    if (update.kind === "think" || update.kind === "switch_mode") return true;
+    if (!this.descriptor.tripwire.allowReadsUnderHome || update.kind !== "read" || !this.home) return false;
+
+    const locations: { path?: unknown }[] = Array.isArray(update.locations) ? update.locations : [];
+    return locations.length > 0 && locations.every((l) => typeof l.path === "string" && resolvePath(l.path).startsWith(resolvePath(this.home) + sep));
   }
 
   private async onRequest(method: string, params: any): Promise<unknown> {
@@ -186,13 +226,15 @@ export class LiveSession {
   // ── A turn ─────────────────────────────────────────────────────────
 
   async runTurn(text: string, onText: (text: string) => void, beforeTool: () => Promise<void> = async () => {}): Promise<TurnResult> {
-    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set() }, refused: 0, textChars: 0, onText, beforeTool };
+    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set(), tools: this.link.tools, nameFields: this.descriptor.permissions.nameFields }, refused: 0, textChars: 0, onText, beforeTool };
     this.turnMark = this.acp.stderrMark;
 
     try {
       let result = await this.prompt(text);
       if (this.shouldNudge(result.stopReason)) result = this.add(result, await this.nudge());
       return result;
+    } catch (error) {
+      throw this.tripped ?? error;
     } finally {
       this.turn = undefined;
     }
@@ -305,7 +347,7 @@ export class HarnessSessions {
 
     const workdir = createWorkdir(this.deps.dataDir, request.conversationId);
     const link = this.deps.channel.register();
-    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool), this.killGraceMs);
+    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool), this.killGraceMs, this.harnessHome(request.descriptor));
     let timer: NodeJS.Timeout | undefined;
     let stop: (() => void) | undefined;
 
@@ -348,10 +390,7 @@ export class HarnessSessions {
   }
 
   private launch(request: OpenRequest, workdir: string): ConstructorParameters<typeof AcpClient>[0] {
-    const spec = launchSpec(request.descriptor, request.executable, this.harnessHome(request.descriptor));
-    const env = { ...harnessEnvironment(this.deps.env(), request.descriptor.envPass), ...spec.env };
-
-    return { command: spec.command, args: spec.args, env, cwd: workdir, killGraceMs: this.killGraceMs };
+    return buildLaunch({ dataDir: this.deps.dataDir, env: this.deps.env(), descriptor: request.descriptor, executable: request.executable, cwd: workdir, killGraceMs: this.killGraceMs });
   }
 
   private mcpServers(link: Link, name: string): unknown[] {

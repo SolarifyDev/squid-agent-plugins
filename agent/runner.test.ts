@@ -18,7 +18,7 @@ test("the runner announces its name, platform, version and the harnesses it foun
   const runner = await launch();
   await squid.until(() => runner.out.lines.some((l) => /Waiting for questions/.test(l)), "the banner");
 
-  assert.deepEqual(squid.announced[0], { name: "Test Computer", platform: "test-x64", version: "0.1.0", harnesses: [{ id: "fake", displayName: "Fake Harness", version: "9.9.9", ready: true, problem: null }] });
+  assert.deepEqual(squid.announced[0], { name: "Test Computer", platform: "test-x64", version: "0.1.0", harnesses: [{ id: "fake", displayName: "Fake Harness", version: "9.9.9", ready: true, problem: null, action: null }] });
   assert.ok(runner.out.lines.some((l) => l.includes(`Connected to ${squid.url} as Mars`)));
   assert.ok(runner.out.lines.some((l) => l.includes("Ready: Fake Harness 9.9.9")));
 });

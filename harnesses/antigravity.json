@@ -1,13 +1,69 @@
 {
   "id": "antigravity",
   "displayName": "Antigravity",
-  "detect": { "command": "agy", "versionArgs": ["--version"], "fallbackPaths": ["~/.gemini/bin/agy"] },
-  "acp": { "command": "agy", "args": ["acp"] },
-  "isolation": { "args": ["--gemini-dir", "{harnessHome}", "--include-default-customizations=false"] },
-  "signIn": { "args": ["acp", "--login", "--gemini-dir", "{harnessHome}"] },
+  "detect": {
+    "command": "agy",
+    "versionArgs": [
+      "--version"
+    ],
+    "fallbackPaths": [
+      "~/.gemini/bin/agy"
+    ]
+  },
+  "acp": {
+    "command": "agy",
+    "args": [
+      "acp"
+    ]
+  },
+  "isolation": {
+    "args": [
+      "--gemini-dir",
+      "{harnessHome}",
+      "--include-default-customizations=false"
+    ]
+  },
+  "signIn": {
+    "args": [
+      "acp",
+      "--login",
+      "--gemini-dir",
+      "{harnessHome}"
+    ]
+  },
   "mcp": "stdio",
-  "systemPrompt": { "kind": "meta", "path": ["antigravity", "systemPrompt", "append"] },
-  "permissions": { "mcpTool": { "toolName": "call_mcp_tool", "serverField": "rawInput.ServerName", "toolField": "rawInput.ToolName" } },
-  "capabilities": { "loadSession": true, "cancel": true, "usage": true, "endsTurnOnRejection": true },
-  "env": { "pass": [] }
+  "systemPrompt": {
+    "kind": "meta",
+    "path": [
+      "antigravity",
+      "systemPrompt",
+      "append"
+    ]
+  },
+  "permissions": {
+    "mcpTool": {
+      "toolName": "call_mcp_tool",
+      "serverField": "rawInput.ServerName",
+      "toolField": "rawInput.ToolName"
+    }
+  },
+  "capabilities": {
+    "loadSession": true,
+    "cancel": true,
+    "usage": true,
+    "endsTurnOnRejection": true
+  },
+  "env": {
+    "pass": []
+  },
+  "localTools": {
+    "unswitchable": "ACP gives no switch for Antigravity's local tools; a permission request for one is refused, and one that runs without asking trips the tripwire"
+  },
+  "tripwire": {
+    "allowReadsUnderHome": true
+  },
+  "checked": {
+    "status": "live",
+    "version": "1.5.32"
+  }
 }

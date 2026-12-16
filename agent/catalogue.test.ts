@@ -79,7 +79,7 @@ test("no shipped descriptor carries a flag that skips permission requests", () =
 });
 
 test("required fields are checked with a message that names the descriptor and the field", () => {
-  for (const field of ["id", "displayName", "detect", "acp", "permissions", "systemPrompt", "capabilities"])
+  for (const field of ["id", "displayName", "detect", "acp"])
     assert.throws(() => parseDescriptor(variant((d) => delete d[field])), new RegExp(field));
 });
 

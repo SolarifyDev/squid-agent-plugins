@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, dirname, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type Script = { loadSession?: boolean; hang?: string; needsLogin?: boolean; loginFails?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: { when?: string; once?: boolean; steps: Record<string, unknown>[] }[] };
+export type Script = { loadSession?: boolean; hang?: string; needsLogin?: boolean; loginFails?: boolean; mcpAtStart?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: { when?: string; once?: boolean; steps: Record<string, unknown>[] }[] };
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const fakeHarnessPath = join(here, "fake-harness.ts");
@@ -39,6 +39,7 @@ export function fakeDescriptor(scriptPath: string, over: Record<string, unknown>
     isolation: { args: ["--isolated", "{harnessHome}"] },
     signIn: { args: [fakeHarnessPath, "--script", scriptPath, "--login", "{harnessHome}"] },
     mcp: "stdio",
+    checked: { status: "docs" },
     systemPrompt: { kind: "meta", path: ["fake", "systemPrompt", "append"] },
     permissions: { mcpTool: { toolName: "call_mcp_tool", serverField: "rawInput.ServerName", toolField: "rawInput.ToolName" } },
     capabilities: { loadSession: true, cancel: true, usage: true, endsTurnOnRejection: true },

@@ -14,18 +14,38 @@ export function newServerName(): string {
 }
 
 export type PermissionOption = { optionId: string; kind: string };
-export type PermissionContext = { shape: McpToolShape; serverName: string; seen: Set<string> };
+// `shape` is a structured way to read the server and tool (a harness that reports them in separate fields); `tools` are the names our own proxy
+// really listed (filled in as it sees tools/list); `nameFields` are further fields a tool names the call in (besides title and name).
+export type PermissionContext = { shape: McpToolShape | undefined; serverName: string; seen: Set<string>; tools?: Set<string>; nameFields?: string[] };
 export type Decision = { allow: boolean; optionId: string | null; reason: string };
 
 const toolNamePattern = /^[A-Za-z0-9_.:-]{1,128}$/;
+// A call of these kinds is the harness's own tool (a command, a file write, a download): never a Squid tool, whatever it is called.
+const localKinds = new Set(["execute", "edit", "delete", "move", "fetch"]);
 
 function field(root: unknown, path: string): unknown {
   return path.split(".").reduce<unknown>((node, key) => (node && typeof node === "object" && Object.hasOwn(node, key) ? (node as Record<string, unknown>)[key] : undefined), root);
 }
 
-// Why a request is not one of the run's own Squid tools, or undefined when it is.
-function foreignReason(toolCall: unknown, ctx: PermissionContext): string | undefined {
-  if (!toolCall || typeof toolCall !== "object") return "the request carries no tool call";
+// The usual ways a harness writes "this server's tool" in a title or a name. A name has to EQUAL one of them, for a tool we listed; never "contain".
+export function spellings(server: string, tool: string): string[] {
+  return [`mcp__${server}__${tool}`, `${server}__${tool}`, `${server}_${tool}`, `${server}-${tool}`, `${server}/${tool}`, `${server}.${tool}`, `mcp.${server}.${tool}`, `${tool} (${server} MCP Server)`, `${tool} (${server} MCP server)`];
+}
+
+function recognisedByName(toolCall: unknown, ctx: PermissionContext): boolean {
+  const kind = field(toolCall, "kind");
+  if (typeof kind === "string" && localKinds.has(kind)) return false;
+  if (!ctx.tools || ctx.tools.size === 0) return false;
+
+  const named = ["title", "name", ...(ctx.nameFields ?? [])].map((path) => field(toolCall, path)).filter((value): value is string => typeof value === "string");
+  if (named.length === 0) return false;
+
+  const spelled = new Set([...ctx.tools].flatMap((tool) => spellings(ctx.serverName, tool)));
+  return named.some((name) => spelled.has(name));
+}
+
+function recognisedByFields(toolCall: unknown, ctx: PermissionContext): string | undefined {
+  if (!ctx.shape) return "its server cannot be read from its fields";
   if (field(toolCall, "name") !== ctx.shape.toolName) return "it is not an MCP tool call";
   if (field(toolCall, ctx.shape.serverField) !== ctx.serverName) return "it is not a tool of the Squid server";
 
@@ -33,6 +53,14 @@ function foreignReason(toolCall: unknown, ctx: PermissionContext): string | unde
   if (typeof tool !== "string" || !toolNamePattern.test(tool)) return "the tool is not named";
 
   return undefined;
+}
+
+// Why a request is not one of the run's own Squid tools, or undefined when it is.
+function foreignReason(toolCall: unknown, ctx: PermissionContext): string | undefined {
+  if (!toolCall || typeof toolCall !== "object") return "the request carries no tool call";
+  if (recognisedByName(toolCall, ctx)) return undefined;
+
+  return recognisedByFields(toolCall, ctx) ?? undefined;
 }
 
 // Whether a tool call (a permission request's or a tool_call update's) is one of this session's own Squid tools; records nothing.

@@ -144,7 +144,7 @@ function cli(over: Partial<CliDeps> = {}, script: Script = { needsLogin: true, t
   const dataDir = tempDir();
   const harness = writeScript(tempDir(), script);
   const out = recordingOut();
-  const deps: CliDeps = { out, dataDir, catalogue: buildCatalogue([fakeDescriptor(harness.script)]), env: { ...process.env, ...nodeEnv, AWS_SECRET_ACCESS_KEY: "must-not-leak" }, platform: "test-x64", hostname: "Test Computer", version: "0.1.0", proxy: { command: process.execPath, args: [] }, tokenStore: createTokenStore({ dataDir, platform: "freebsd" as NodeJS.Platform, exec: async () => ({ code: 1, stdout: "", stderr: "" }) }), settings: fastSettings, signInStdio: "ignore", startMs: 5000, killGraceMs: 300, ...over };
+  const deps: CliDeps = { out, dataDir, catalogue: buildCatalogue([fakeDescriptor(harness.script)]), env: { ...process.env, ...nodeEnv, AWS_SECRET_ACCESS_KEY: "must-not-leak" }, platform: "test-x64", hostname: "Test Computer", version: "0.1.0", proxy: { command: process.execPath, args: [new URL("./main.ts", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")] }, tokenStore: createTokenStore({ dataDir, platform: "freebsd" as NodeJS.Platform, exec: async () => ({ code: 1, stdout: "", stderr: "" }) }), settings: fastSettings, signInStdio: "ignore", startMs: 5000, killGraceMs: 300, ...over };
   return { dataDir, harness, out, deps };
 }
 

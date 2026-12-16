@@ -10,13 +10,14 @@ import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
 
 export type Credentials = { runToken: string; mcpUrl: string; spaceId: number };
-export type Link = { nonce: string; setCredentials: (credentials: Credentials | null) => void; close: () => void };
+// `tools` are the tool names the proxy has seen the server list (filled in by the proxy over the channel): a harness may only call those.
+export type Link = { nonce: string; tools: Set<string>; setCredentials: (credentials: Credentials | null) => void; close: () => void };
 
 export class TokenChannel {
   readonly address: string;
   private readonly server: Server;
   private readonly dir: string | undefined;
-  private readonly links = new Map<string, { current: Credentials | null; socket?: Socket }>();
+  private readonly links = new Map<string, { current: Credentials | null; socket?: Socket; tools: Set<string> }>();
 
   private constructor(server: Server, address: string, dir: string | undefined) {
     this.server = server;
@@ -39,11 +40,12 @@ export class TokenChannel {
 
   register(): Link {
     const nonce = randomBytes(24).toString("hex");
-    const entry: { current: Credentials | null; socket?: Socket } = { current: null };
+    const entry: { current: Credentials | null; socket?: Socket; tools: Set<string> } = { current: null, tools: new Set() };
     this.links.set(nonce, entry);
 
     return {
       nonce,
+      tools: entry.tools,
       setCredentials: (credentials) => {
         entry.current = credentials;
         entry.socket?.write(`${JSON.stringify({ credentials })}\n`);
@@ -67,11 +69,25 @@ export class TokenChannel {
     socket.on("error", () => {});
     socket.setTimeout(10_000, () => socket.destroy());
 
-    lines.once("line", (line) => this.hello(socket, line));
+    let entry: { tools: Set<string> } | undefined;
+    lines.on("line", (line) => {
+      if (!entry) entry = this.hello(socket, line);
+      else this.learn(entry, line);
+    });
     lines.on("close", () => socket.destroy());
   }
 
-  private hello(socket: Socket, line: string): void {
+  // The proxy reports the tool names it saw the server list.
+  private learn(entry: { tools: Set<string> }, line: string): void {
+    try {
+      const tools = JSON.parse(line)?.tools;
+      if (Array.isArray(tools)) for (const name of tools) if (typeof name === "string" && name.length <= 128) entry.tools.add(name);
+    } catch {
+      // Not for us.
+    }
+  }
+
+  private hello(socket: Socket, line: string): { tools: Set<string> } | undefined {
     const nonce = parseNonce(line);
     const entry = nonce === undefined ? undefined : this.links.get(nonce);
     if (!entry || entry.socket) return void socket.destroy();
@@ -83,6 +99,7 @@ export class TokenChannel {
     });
 
     socket.write(`${JSON.stringify({ ok: true })}\n${JSON.stringify({ credentials: entry.current })}\n`);
+    return entry;
   }
 }
 

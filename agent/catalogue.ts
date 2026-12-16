@@ -3,28 +3,44 @@
 // how to recognise a permission request for the run's own Squid tools, and what it supports.
 // Everything here comes from the local catalogue; nothing the server sends can add to it.
 
-import { statSync, accessSync, constants } from "node:fs";
+import { statSync, accessSync, constants, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, isAbsolute } from "node:path";
+import { delimiter, dirname, join, isAbsolute, resolve } from "node:path";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { harnessEnvironment } from "./env.ts";
 
 export type McpToolShape = { toolName: string; serverField: string; toolField: string };
+export type HarnessFile = { path: string; content: string };
+export type Action = "sign-in" | "check" | "install-adapter";
+export type Adapter = { package: string; version: string; integrity: string; bin: string };
+
+// Known: written by us with what we learned about the tool. Listed: only how to find and start it (generated from the ACP registry).
+// Own: a file of the person's on this computer. The server can never add or change any of them.
+export type Kind = "known" | "listed" | "own";
 
 export type Descriptor = {
   id: string;
+  kind: Kind;
   displayName: string;
   detect: { command: string; versionArgs: string[]; versionPattern: RegExp; fallbackPaths: string[] };
   acp: { command: string; args: string[] };
-  isolation: { args: string[]; env: Record<string, string> };
+  // The tool's own switches to keep the person's settings out; `privateHome` points HOME and every per-user folder into {harnessHome}.
+  isolation: { args: string[]; env: Record<string, string>; privateHome: boolean; files: HarnessFile[] };
+  // How the tool's own local tools (shell, files, web) are switched off, in addition to refusing their permission requests.
+  localTools: { args: string[]; env: Record<string, string>; files: HarnessFile[]; meta: Record<string, unknown> | undefined; unswitchable: string | undefined };
   signIn: { args: string[] } | undefined;
   systemPrompt: { kind: "meta"; path: string[] } | { kind: "firstPrompt" };
-  permissions: { mcpTool: McpToolShape };
+  permissions: { mcpTool: McpToolShape | undefined; nameFields: string[] };
+  tripwire: { allowReadsUnderHome: boolean };
   capabilities: { loadSession: boolean; cancel: boolean; usage: boolean; endsTurnOnRejection: boolean };
   envPass: string[];
+  adapter: Adapter | undefined;
+  checked: { status: "live" | "docs"; version: string | undefined } | undefined;
+  source: unknown;
 };
 
-export type Detected = { id: string; displayName: string; ready: boolean; version: string | null; problem: string | null; executable: string | null; needsSignIn?: boolean };
+export type Detected = { id: string; displayName: string; ready: boolean; version: string | null; problem: string | null; executable: string | null; needsSignIn?: boolean; action?: Action | null };
 export type Catalogue = { get: (id: string) => Descriptor | undefined; all: () => Descriptor[] };
 
 const idPattern = /^[a-z][a-z0-9-]{0,39}$/;
@@ -58,13 +74,36 @@ function noPermissionSkipping(id: unknown, args: string[], field: string): void 
   if (bad) fail(id, `"${field}" carries ${bad}, a flag that skips permission requests`);
 }
 
-// The one value the runner fills in is the harness's own settings directory; a descriptor cannot ask for anything else.
+// The values the runner fills in: the harness's own settings directory and the path of the tool the person installed. Nothing else.
 const placeholderPattern = /\{([^{}]*)\}/g;
+const knownPlaceholders = new Set(["harnessHome", "toolPath"]);
 
 function onlyKnownPlaceholders(id: unknown, values: string[]): void {
   for (const value of values)
     for (const match of value.matchAll(placeholderPattern))
-      if (match[1] !== "harnessHome") fail(id, `unknown placeholder {${match[1]}}; only {harnessHome} is known`);
+      if (!knownPlaceholders.has(match[1])) fail(id, `unknown placeholder {${match[1]}}; only {harnessHome} and {toolPath} are known`);
+}
+
+function files(id: unknown, value: unknown, field: string): HarnessFile[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) fail(id, `"${field}" must be a list of files`);
+
+  return value.map((file: any) => {
+    const path = text(id, file?.path, `${field}.path`);
+    if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) fail(id, `"${field}" path "${path}" must stay inside the harness's own directory`);
+    return { path, content: typeof file.content === "string" ? file.content : fail(id, `"${field}" content must be text`) };
+  });
+}
+
+function parseAdapter(id: unknown, value: unknown): Adapter | undefined {
+  if (value === undefined) return undefined;
+
+  const adapter = object(id, value, "adapter");
+  const integrity = text(id, adapter.integrity, "adapter.integrity");
+  if (!/^sha512-[A-Za-z0-9+/=]+$/.test(integrity)) fail(id, `"adapter.integrity" must be an npm sha512 integrity`);
+  if (!/^\d+\.\d+\.\d+$/.test(text(id, adapter.version, "adapter.version"))) fail(id, `"adapter.version" must be an exact version, never a range or a tag`);
+
+  return { package: text(id, adapter.package, "adapter.package"), version: adapter.version, integrity, bin: text(id, adapter.bin, "adapter.bin") };
 }
 
 function parseSystemPrompt(id: unknown, value: unknown): Descriptor["systemPrompt"] {
@@ -77,7 +116,7 @@ function parseSystemPrompt(id: unknown, value: unknown): Descriptor["systemPromp
   return { kind: "meta", path };
 }
 
-export function parseDescriptor(source: unknown): Descriptor {
+export function parseDescriptor(source: unknown, kind: Kind = "known"): Descriptor {
   const raw = object("?", source, "descriptor");
   const id = text("?", raw.id, "id");
   if (!idPattern.test(id)) fail(id, `"id" must be lower-case letters, digits and dashes`);
@@ -85,18 +124,31 @@ export function parseDescriptor(source: unknown): Descriptor {
   const detect = object(id, raw.detect, "detect");
   const acp = object(id, raw.acp, "acp");
   const isolation = object(id, raw.isolation, "isolation");
-  const mcpTool = object(id, object(id, raw.permissions, "permissions").mcpTool, "permissions.mcpTool");
-  const capabilities = object(id, raw.capabilities, "capabilities");
+  const permissions = raw.permissions === undefined ? {} : object(id, raw.permissions, "permissions");
+  const mcpTool = permissions.mcpTool === undefined ? undefined : object(id, permissions.mcpTool, "permissions.mcpTool");
+  const tripwire = raw.tripwire === undefined ? {} : object(id, raw.tripwire, "tripwire");
+  const localTools = raw.localTools === undefined ? {} : object(id, raw.localTools, "localTools");
+  const checked = raw.checked === undefined ? undefined : object(id, raw.checked, "checked");
+  const capabilities = raw.capabilities === undefined ? {} : object(id, raw.capabilities, "capabilities");
   if (raw.mcp !== "stdio" && raw.mcp !== undefined) fail(id, `"mcp" must be "stdio": only stdio MCP is supported`);
 
   const acpArgs = strings(id, acp.args, "acp.args");
   const isolationArgs = strings(id, isolation.args ?? [], "isolation.args");
   const isolationEnv = (isolation.env ?? {}) as Record<string, string>;
-  if (isolationArgs.length === 0 && Object.keys(isolationEnv).length === 0) fail(id, `"isolation" must give the harness its own settings (args or env)`);
+  const privateHome = isolation.privateHome === true;
+  const isolationFiles = files(id, isolation.files, "isolation.files");
+  if (isolationArgs.length === 0 && Object.keys(isolationEnv).length === 0 && !privateHome) fail(id, `"isolation" must give the harness its own settings (args, env or privateHome)`);
+  const toolArgs = strings(id, localTools.args ?? [], "localTools.args");
+  const toolEnv = (localTools.env ?? {}) as Record<string, string>;
   noPermissionSkipping(id, acpArgs, "acp.args");
   noPermissionSkipping(id, isolationArgs, "isolation.args");
+  noPermissionSkipping(id, toolArgs, "localTools.args");
+  if (kind === "known" && !checked) fail(id, `"checked" is required: "live" with the version it was run with, or "docs"`);
+  if (checked && !["live", "docs"].includes(checked.status)) fail(id, `"checked.status" must be "live" or "docs"`);
+  if (checked?.status === "live" && typeof checked.version !== "string") fail(id, `"checked.version" is required when "checked" is "live"`);
   const signIn = raw.signIn === undefined ? undefined : { args: strings(id, object(id, raw.signIn, "signIn").args, "signIn.args") };
-  onlyKnownPlaceholders(id, [...isolationArgs, ...Object.values(isolationEnv), ...(signIn?.args ?? [])]);
+  const toolFiles = files(id, localTools.files, "localTools.files");
+  onlyKnownPlaceholders(id, [...isolationArgs, ...Object.values(isolationEnv), ...(signIn?.args ?? []), ...toolArgs, ...Object.values(toolEnv), ...isolationFiles.map((f) => f.content), ...toolFiles.map((f) => f.content), ...strings(id, acp.args, "acp.args")]);
 
   return {
     id,
@@ -108,19 +160,25 @@ export function parseDescriptor(source: unknown): Descriptor {
       fallbackPaths: strings(id, detect.fallbackPaths ?? [], "detect.fallbackPaths")
     },
     acp: { command: text(id, acp.command, "acp.command"), args: acpArgs },
-    isolation: { args: isolationArgs, env: isolationEnv },
+    kind,
+    isolation: { args: isolationArgs, env: isolationEnv, privateHome, files: isolationFiles },
+    localTools: { args: toolArgs, env: toolEnv, files: toolFiles, meta: localTools.meta === undefined ? undefined : object(id, localTools.meta, "localTools.meta"), unswitchable: typeof localTools.unswitchable === "string" ? localTools.unswitchable : undefined },
     signIn,
-    systemPrompt: parseSystemPrompt(id, raw.systemPrompt),
-    permissions: { mcpTool: { toolName: text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") } },
-    capabilities: { loadSession: capabilities.loadSession === true, cancel: capabilities.cancel === true, usage: capabilities.usage === true, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
-    envPass: strings(id, object(id, raw.env ?? { pass: [] }, "env").pass ?? [], "env.pass")
+    systemPrompt: raw.systemPrompt === undefined ? { kind: "firstPrompt" } : parseSystemPrompt(id, raw.systemPrompt),
+    permissions: { mcpTool: mcpTool && { toolName: text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") }, nameFields: strings(id, permissions.nameFields ?? [], "permissions.nameFields") },
+    tripwire: { allowReadsUnderHome: tripwire.allowReadsUnderHome === true },
+    capabilities: { loadSession: capabilities.loadSession !== false, cancel: capabilities.cancel !== false, usage: capabilities.usage !== false, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
+    envPass: strings(id, object(id, raw.env ?? { pass: [] }, "env").pass ?? [], "env.pass"),
+    adapter: parseAdapter(id, raw.adapter),
+    checked: checked && { status: checked.status, version: typeof checked.version === "string" ? checked.version : undefined },
+    source
   };
 }
 
-export function buildCatalogue(sources: unknown[]): Catalogue {
-  const byId = new Map<string, Descriptor>();
+export function buildCatalogue(sources: unknown[], kind: Kind = "known", base?: Catalogue): Catalogue {
+  const byId = new Map<string, Descriptor>(base?.all().map((d) => [d.id, d]));
 
-  for (const descriptor of sources.map(parseDescriptor)) {
+  for (const descriptor of sources.map((source) => parseDescriptor(source, kind))) {
     if (byId.has(descriptor.id)) throw new Error(`harness "${descriptor.id}" is described twice`);
     byId.set(descriptor.id, descriptor);
   }
@@ -128,21 +186,53 @@ export function buildCatalogue(sources: unknown[]): Catalogue {
   return { get: (id) => byId.get(id), all: () => [...byId.values()] };
 }
 
+// A stable fingerprint of a descriptor: a check is valid only for the descriptor it was run with.
+export function descriptorHash(descriptor: Descriptor): string {
+  const canonical = (value: unknown): unknown => (Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, canonical((value as Record<string, unknown>)[k])])) : value);
+  return createHash("sha256").update(JSON.stringify(canonical(descriptor.source))).digest("hex");
+}
+
 // ── Starting ─────────────────────────────────────────────────────────
 
-// The command and arguments to start a harness's ACP server: its own arguments, then the ones that isolate it from the person's settings.
-export function launchSpec(descriptor: Descriptor, executable: string, harnessHome: string): { command: string; args: string[]; env: Record<string, string> } {
-  const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome);
+// The per-user folders a tool looks in: all pointed into the harness's own directory, so none of the person's settings, rules,
+// MCP servers, plugins or hooks are found.
+function privateHomeEnv(harnessHome: string): Record<string, string> {
+  const at = (name: string) => join(harnessHome, "home", name);
+  return { HOME: at(""), USERPROFILE: at(""), APPDATA: at("AppData-Roaming"), LOCALAPPDATA: at("AppData-Local"), XDG_CONFIG_HOME: at(".config"), XDG_DATA_HOME: at(".local-share"), XDG_CACHE_HOME: at(".cache"), XDG_STATE_HOME: at(".local-state") };
+}
 
-  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args].map(fill), env: Object.fromEntries(Object.entries(descriptor.isolation.env).map(([name, value]) => [name, fill(value)])) };
+export type Launch = { command: string; args: string[]; env: Record<string, string> };
+
+// The command, arguments and environment to start a harness's ACP server: its own arguments, then the ones that isolate it from the person's
+// settings and the ones that switch its local tools off. `toolPath` is the tool the person installed (an adapter must use it, not a second copy).
+export function launchSpec(descriptor: Descriptor, executable: string, harnessHome: string, toolPath: string = executable): Launch {
+  const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", toolPath);
+  const env = { ...(descriptor.isolation.privateHome ? privateHomeEnv(harnessHome) : {}), ...descriptor.isolation.env, ...descriptor.localTools.env };
+
+  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args, ...descriptor.localTools.args].map(fill), env: Object.fromEntries(Object.entries(env).map(([name, value]) => [name, fill(value)])) };
+}
+
+// Writes the settings files a descriptor wants in the harness's own directory (to switch local tools off, for instance). Always inside it.
+export function writeHarnessFiles(descriptor: Descriptor, harnessHome: string, toolPath: string): void {
+  const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", toolPath);
+
+  for (const file of [...descriptor.isolation.files, ...descriptor.localTools.files]) {
+    const target = resolve(harnessHome, file.path);
+    if (!target.startsWith(resolve(harnessHome))) throw new Error(`harness file ${file.path} is outside the harness's directory`);
+
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    writeFileSync(target, fill(file.content), { mode: 0o600 });
+  }
+
+  if (descriptor.isolation.privateHome) for (const dir of Object.values(privateHomeEnv(harnessHome))) mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
 // The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none.
 export function signInSpec(descriptor: Descriptor, executable: string, harnessHome: string): { command: string; args: string[]; env: Record<string, string> } | undefined {
   if (!descriptor.signIn) return undefined;
 
-  const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome);
-  return { command: executable, args: descriptor.signIn.args.map(fill), env: Object.fromEntries(Object.entries(descriptor.isolation.env).map(([name, value]) => [name, fill(value)])) };
+  const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", executable);
+  return { command: executable, args: descriptor.signIn.args.map(fill), env: launchSpec(descriptor, executable, harnessHome).env };
 }
 
 // The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.
@@ -153,17 +243,24 @@ export function signInHint(descriptor: Descriptor, harnessHome: string): string 
   return [descriptor.detect.command, ...descriptor.signIn.args.map((arg) => quote(arg.replaceAll("{harnessHome}", harnessHome)))].join(" ");
 }
 
-// Where the descriptor puts the system prompt in session/new; a harness with no such slot gets it in front of the first prompt instead.
+function merged(into: Record<string, any>, from: Record<string, any>): Record<string, any> {
+  for (const [key, value] of Object.entries(from)) into[key] = value && typeof value === "object" && !Array.isArray(value) && into[key] && typeof into[key] === "object" ? merged(into[key], value) : structuredClone(value);
+  return into;
+}
+
+// What the descriptor adds to session/new's _meta: the system prompt where the harness takes it (a harness with no such slot gets it in front
+// of the first prompt instead) and whatever switches its local tools off.
 export function systemPromptParams(descriptor: Descriptor, prompt: string): Record<string, unknown> {
-  if (descriptor.systemPrompt.kind !== "meta") return {};
+  const meta: Record<string, any> = descriptor.localTools.meta ? structuredClone(descriptor.localTools.meta) : {};
 
-  const path = [...descriptor.systemPrompt.path];
-  const leaf = path.pop() as string;
-  const meta: Record<string, any> = {};
-  const inner = path.reduce((node, key) => (node[key] = {}), meta);
-  inner[leaf] = prompt;
+  if (descriptor.systemPrompt.kind === "meta") {
+    const path = [...descriptor.systemPrompt.path];
+    const leaf = path.pop() as string;
+    const inner = path.reduce((node, key) => (node[key] ??= {}), meta);
+    inner[leaf] = prompt;
+  }
 
-  return { _meta: meta };
+  return Object.keys(meta).length === 0 ? {} : { _meta: merged({}, meta) };
 }
 
 // ── Detection ────────────────────────────────────────────────────────

@@ -1,7 +1,8 @@
 // The runner's client for Squid's runner endpoints (PROTOCOL.md): the envelope, the runner token, errors and retries.
 // The token goes to one address only (the paired server), redirects are never followed, and a certificate that cannot be verified is an error.
 
-export type Harness = { id: string; displayName: string; version: string | null; ready: boolean; problem: string | null };
+// `action` is what the person has to do to make a harness ready; the web turns it into the exact command.
+export type Harness = { id: string; displayName: string; version: string | null; ready: boolean; problem: string | null; action?: "sign-in" | "check" | "install-adapter" | null };
 export type Announce = { name: string; platform: string; version: string; harnesses: Harness[] };
 export type Me = { id: string; owner: string; protocol: number; minProtocol: number };
 export type RunState = { status: "Running" | "Cancelling" | "Lost" };

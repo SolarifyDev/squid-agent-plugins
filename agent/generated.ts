@@ -60,6 +60,16 @@ export const harnessSources: unknown[] = [
     },
     "env": {
       "pass": []
+    },
+    "localTools": {
+      "unswitchable": "ACP gives no switch for Antigravity's local tools; a permission request for one is refused, and one that runs without asking trips the tripwire"
+    },
+    "tripwire": {
+      "allowReadsUnderHome": true
+    },
+    "checked": {
+      "status": "live",
+      "version": "1.5.32"
     }
   }
 ];

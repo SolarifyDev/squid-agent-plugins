@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { UsageError, writePrivateFile } from "../bridge/forwarding.ts";
 import { SquidApi, ApiError, RunnerRevokedError, CertificateError, assertSafeTls, isLocalHost, parseServer, type Server } from "./api.ts";
-import { detectHarness, signInSpec, type Catalogue, type Descriptor } from "./catalogue.ts";
+import { adapterEntry } from "./adapters.ts";
+import { detectHarness, signInSpec, type Action, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
 import { TokenChannel } from "./channel.ts";
 import { Runner } from "./runner.ts";
 import { HarnessSessions } from "./session.ts";
@@ -212,13 +213,24 @@ async function work(deps: CliDeps, server: Server, token: string, name: string, 
 
   const api = new SquidApi({ server: server.base, token, version: deps.version });
   const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`) });
-  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onSignInNeeded: (descriptor) => offerSignIn(deps, descriptor), onRevoked: () => forgetConnection(deps, server.base) });
+  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action) => offerAction(deps, descriptor, action), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
 
   try {
     return (await runner.run(signal)) === "revoked" ? 1 : 0;
   } finally {
     rmSync(workRoot(deps.dataDir), { recursive: true, force: true });
   }
+}
+
+// ── readiness beyond the tool itself ─────────────────────────────────
+
+function prerequisiteFor(deps: CliDeps, descriptor: Descriptor): { action: Action; problem: string } | undefined {
+  return descriptor.adapter && !adapterEntry(deps.dataDir, descriptor) ? { action: "install-adapter", problem: "Adapter not installed" } : undefined;
+}
+
+// Checking is not wired in yet: every harness counts as checked until the safety check exists.
+function checkedFor(_deps: CliDeps, _descriptor: Descriptor, _installed: Detected): boolean {
+  return true;
 }
 
 // ── sign-in ──────────────────────────────────────────────────────────
@@ -263,6 +275,13 @@ export async function signInCommand(args: Parsed, deps: CliDeps): Promise<number
 }
 
 // At the start of `connect`: at a terminal the person is asked; otherwise they are told the command and the runner carries on.
+async function offerAction(deps: CliDeps, descriptor: Descriptor, action: Action): Promise<void> {
+  if (action === "sign-in") return offerSignIn(deps, descriptor);
+
+  const need = action === "check" ? `${descriptor.displayName} needs a one-time safety check.` : `${descriptor.displayName} needs its adapter installed.`;
+  deps.out.say(`${need} Run: ${runCommand} check ${descriptor.id}`);
+}
+
 async function offerSignIn(deps: CliDeps, descriptor: Descriptor): Promise<void> {
   const need = `${descriptor.displayName} needs to sign in once for Squid.`;
   if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: ${runCommand} sign-in ${descriptor.id}`);

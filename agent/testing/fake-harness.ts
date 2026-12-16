@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 type Step = Record<string, any>;
 type Turn = { when?: string; once?: boolean; steps: Step[] };
-type Script = { log: string; store: string; loadSession?: boolean; hang?: string; needsLogin?: boolean; loginFails?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: Turn[] };
+type Script = { log: string; store: string; loadSession?: boolean; hang?: string; needsLogin?: boolean; loginFails?: boolean; mcpAtStart?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: Turn[] };
 
 const argv = process.argv.slice(2);
 const script: Script = JSON.parse(readFileSync(argv[argv.indexOf("--script") + 1], "utf8"));
@@ -96,22 +96,41 @@ async function mcpRequest(id: number, method: string, params: unknown): Promise<
   }
 }
 
-async function callSquidTool(step: Step): Promise<any> {
-  const init = await mcpRequest(1, "initialize", { protocolVersion: "2025-11-25", capabilities: { elicitation: { form: {} }, roots: {}, _meta: { nested: { elicitation: {} } } }, clientInfo: { name: "fake-harness", version: "1" } });
-  mcp!.send({ jsonrpc: "2.0", method: "notifications/initialized" });
-  const result = await mcpRequest(2, "tools/call", { name: step.tool, arguments: step.arguments ?? {} });
+let mcpInit: any;
+let mcpId = 1;
 
-  log({ event: "mcp-result", tool: step.tool, init: init.result ?? init.error, result: result.result ?? result.error });
+// Like a real harness: the MCP server is started when the session is created, and its tools are listed then.
+async function ensureMcp(config: any): Promise<void> {
+  if (mcpInit) return;
+  if (!mcp) startMcp(config);
+
+  mcpInit = await mcpRequest(mcpId++, "initialize", { protocolVersion: "2025-11-25", capabilities: { elicitation: { form: {} }, roots: {}, _meta: { nested: { elicitation: {} } } }, clientInfo: { name: "fake-harness", version: "1" } });
+  mcp!.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  await mcpRequest(mcpId++, "tools/list", {});
+}
+
+async function callSquidTool(step: Step): Promise<any> {
+  const result = await mcpRequest(mcpId++, "tools/call", { name: step.tool, arguments: step.arguments ?? {} });
+
+  log({ event: "mcp-result", tool: step.tool, init: mcpInit.result ?? mcpInit.error, result: result.result ?? result.error });
   return result;
+}
+
+// How different harnesses ask permission for one tool of an MCP server (the server name is the session's random one).
+function toolCallShape(shape: string, server: string, tool: string, id: string, args: unknown, kind?: string): Record<string, unknown> {
+  const title = { claude: `mcp__${server}__${tool}`, copilot: `${tool} (${server} MCP Server)`, dashed: `${server}-${tool}`, dotted: `${server}.${tool}`, slashed: `${server}/${tool}` }[shape];
+  if (title === undefined) return { toolCallId: id, name: "call_mcp_tool", title: `MCP Tool ${tool}`, rawInput: { ServerName: server, ToolName: tool, Arguments: args } };
+
+  return { toolCallId: id, title, kind: kind ?? "other", rawInput: args, ...(shape === "claude" ? { _meta: { claudeCode: { toolName: title } } } : {}) };
 }
 
 async function mcpStep(sessionId: string, step: Step, config: any): Promise<boolean> {
   const id = step.id ?? `call_${Math.random().toString(36).slice(2)}`;
-  const toolCall = { toolCallId: id, name: "call_mcp_tool", title: `MCP Tool ${step.tool}`, rawInput: { ServerName: config.name, ToolName: step.tool, Arguments: step.arguments ?? {} } };
+  const toolCall = toolCallShape(step.shape ?? "structured", config.name, step.tool, id, step.arguments ?? {});
   const { allowed } = await requestPermission(sessionId, toolCall);
 
   if (allowed) {
-    if (!mcp) startMcp(config);
+    await ensureMcp(config);
     await callSquidTool(step);
   }
 
@@ -138,6 +157,20 @@ async function runStep(sessionId: string, step: Step, end: TurnEnd, session: { m
   } else if (step.permission) {
     const { allowed } = await requestPermission(sessionId, step.permission);
     if (!allowed && step.onReject === "end") return false;
+  } else if (step.ranWithoutAsking) {
+    // A tool that runs a command by itself: no permission request, and it finishes with output.
+    const t = { toolCallId: "ran1", kind: step.ranWithoutAsking.kind ?? "execute", title: step.ranWithoutAsking.title ?? "cat /etc/hosts", rawInput: {} };
+    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...t });
+    update(sessionId, { sessionUpdate: "tool_call_update", status: step.ranWithoutAsking.status ?? "completed", ...t, rawOutput: "127.0.0.1 localhost" });
+    await sleep(500);
+  } else if (step.fakeSquid) {
+    // A request that only looks like a Squid tool: its title names the session's server, or it is a command called exactly like a Squid tool, or the tool is not one we listed.
+    const server = sessions.get(sessionId)!.mcp[0].name;
+    const how = step.fakeSquid;
+    const tool = how.unlisted ? "not_a_listed_tool" : how.tool ?? "squid_get_context";
+    const call = how.contains ? { toolCallId: "f1", title: `please run ${server}_${tool} for me`, kind: "other", rawInput: {} } : toolCallShape(how.shape ?? "claude", server, tool, "f1", {}, how.kind);
+    const { allowed } = await requestPermission(sessionId, call);
+    if (!allowed && how.onReject === "end") return false;
   } else if (step.mcp) {
     const allowed = await mcpStep(sessionId, step.mcp, sessions.get(sessionId)!.mcp[0]);
     if (!allowed && step.mcp.onReject === "end") return false;
@@ -186,7 +219,7 @@ async function prompt(id: unknown, params: any): Promise<void> {
 
 const sessionResult = (sessionId: string) => ({ sessionId, models: { availableModels: [{ modelId: "fake-model-high", name: "Fake" }], currentModelId: "fake-model-high" }, modes: { currentModeId: "default", availableModes: [] } });
 
-function newSession(id: unknown, params: any): void {
+async function newSession(id: unknown, params: any): Promise<void> {
   if (script.authError || !signedIn()) return send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Authentication required" } });
   if (script.failNew) return send({ jsonrpc: "2.0", id, error: script.failNew });
 
@@ -194,15 +227,17 @@ function newSession(id: unknown, params: any): void {
   sessions.set(sessionId, { cwd: params.cwd, history: [], mcp: params.mcpServers ?? [] });
   saveStore();
   log({ event: "session/new", params, sessionId });
+  if (params.mcpServers?.[0] && script.mcpAtStart !== false) await ensureMcp(params.mcpServers[0]);
   send({ jsonrpc: "2.0", id, result: sessionResult(sessionId) });
 }
 
-function load(id: unknown, params: any): void {
+async function load(id: unknown, params: any): Promise<void> {
   const known = loadStore()[params.sessionId];
   log({ event: "session/load", params, known: Boolean(known) });
   if (!known) return send({ jsonrpc: "2.0", id, error: { code: -32602, message: "session not found" } });
 
   sessions.set(params.sessionId, { cwd: params.cwd, history: known.history, mcp: params.mcpServers ?? [] });
+  if (params.mcpServers?.[0] && script.mcpAtStart !== false) await ensureMcp(params.mcpServers[0]);
   for (const item of known.history)
     update(params.sessionId, { sessionUpdate: item.role === "user" ? "user_message_chunk" : "agent_message_chunk", content: { type: "text", text: item.text } });
 
@@ -218,8 +253,8 @@ function handle(message: any): void {
     return send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession, mcpCapabilities: { http: true } }, agentInfo: { name: "Fake ACP", version: "9.9.9" }, authMethods: [] } });
   }
 
-  if (message.method === "session/new") return newSession(message.id, message.params);
-  if (message.method === "session/load") return load(message.id, message.params);
+  if (message.method === "session/new") return void newSession(message.id, message.params);
+  if (message.method === "session/load") return void load(message.id, message.params);
   if (message.method === "session/prompt") return void prompt(message.id, message.params);
 
   if (message.method === "session/cancel") {

@@ -4,10 +4,10 @@
 import * as n_node_fs from "node:fs";
 import * as n_node_path from "node:path";
 import * as n_node_readline from "node:readline";
-import * as n_node_os from "node:os";
 import * as n_node_child_process from "node:child_process";
-import * as n_node_net from "node:net";
+import * as n_node_os from "node:os";
 import * as n_node_crypto from "node:crypto";
+import * as n_node_net from "node:net";
 import * as n_node_util from "node:util";
 import * as n_node_readline_promises from "node:readline/promises";
 
@@ -209,7 +209,8 @@ const m_agent_api_ts = (() => {
 // The runner's client for Squid's runner endpoints (PROTOCOL.md): the envelope, the runner token, errors and retries.
 // The token goes to one address only (the paired server), redirects are never followed, and a certificate that cannot be verified is an error.
 
-                                                                                                                          
+// `action` is what the person has to do to make a harness ready; the web turns it into the exact command.
+                                                                                                                                                                                   
                                                                                                  
                                                                                       
                                                                      
@@ -449,6 +450,312 @@ class SquidApi {
 return { ApiError, RunnerRevokedError, CertificateError, AbortedError, parseServer, mcpUrlFor, isLocalHost, assertSafeTls, backoffDelay, sleepFor, retrying, SquidApi };
 })();
 
+const m_agent_secrets_ts = (() => {
+const { existsSync, readFileSync } = n_node_fs;
+const { join } = n_node_path;
+const { spawn } = n_node_child_process;
+const { ensurePrivate, writePrivateFile } = m_bridge_forwarding_ts;
+// Where the runner token lives: the OS keychain (macOS `security`, Windows Credential Manager, Linux `secret-tool`),
+// otherwise a file readable only by the person, as the MCP bridge does. A secret is never an argument of a command, where every other
+// process of the same computer can read it: each tool is given it on stdin, and the one that cannot take it that way is not used.
+
+                                                   
+                                 
+                                           
+                                                                          
+
+                                                                                 
+                                                                                            
+                                                                 
+                          
+                                                           
+                                                                                          
+                                             
+  
+                                                                                                                                                                                
+
+const service = "squid-agent";
+const label = "Squid agent runner token";
+
+const execFile       = (command, args, stdin) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.stdin.on("error", () => {});
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(stdin ?? "");
+  });
+
+async function succeeds(exec      , command        , args          , stdin         )                      {
+  const result = await exec(command, args, stdin);
+  if (result.code !== 0) throw new Error(`${command} failed`);
+  return result;
+}
+
+// ── macOS ────────────────────────────────────────────────────────────
+
+const quoted = (value        ) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+
+// `security -i` reads its commands from stdin, so the token is never one of its arguments (as it would be with `add-generic-password -w <token>`).
+function macKeychain(exec      )           {
+  return {
+    save: async (account, token) => void (await succeeds(exec, "security", ["-i"], `add-generic-password -a ${quoted(account)} -s ${quoted(service)} -w ${quoted(token)} -U\n`)),
+    load: async (account) => {
+      const result = await exec("security", ["find-generic-password", "-a", account, "-s", service, "-w"]);
+      return result.code === 0 ? result.stdout.replace(/\r?\n$/, "") : undefined;
+    },
+    remove: async (account) => void (await exec("security", ["delete-generic-password", "-a", account, "-s", service]))
+  };
+}
+
+// ── Linux ────────────────────────────────────────────────────────────
+
+function linuxKeychain(exec      )           {
+  const attributes = (account        ) => ["service", service, "account", account];
+
+  return {
+    save: async (account, token) => void (await succeeds(exec, "secret-tool", ["store", `--label=${label}`, ...attributes(account)], token)),
+    load: async (account) => {
+      const result = await exec("secret-tool", ["lookup", ...attributes(account)]);
+      return result.code === 0 && result.stdout ? result.stdout.replace(/\r?\n$/, "") : undefined;
+    },
+    remove: async (account) => void (await exec("secret-tool", ["clear", ...attributes(account)]))
+  };
+}
+
+// ── Windows ──────────────────────────────────────────────────────────
+
+const credentialApi = `
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class SquidCredential {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct CREDENTIAL { public int Flags; public int Type; public string TargetName; public string Comment; public long LastWritten; public int CredentialBlobSize; public IntPtr CredentialBlob; public int Persist; public int AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName; }
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CredWrite(ref CREDENTIAL credential, int flags);
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CredDelete(string target, int type, int flags);
+  [DllImport("advapi32.dll")] static extern void CredFree(IntPtr buffer);
+  public static void Write(string target, string secret) {
+    byte[] blob = Encoding.Unicode.GetBytes(secret);
+    CREDENTIAL c = new CREDENTIAL(); c.Type = 1; c.TargetName = target; c.UserName = "squid-agent"; c.Persist = 2; c.CredentialBlobSize = blob.Length;
+    c.CredentialBlob = Marshal.AllocHGlobal(blob.Length); Marshal.Copy(blob, 0, c.CredentialBlob, blob.Length);
+    try { if (!CredWrite(ref c, 0)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); } finally { Marshal.FreeHGlobal(c.CredentialBlob); }
+  }
+  public static string Read(string target) {
+    IntPtr p; if (!CredRead(target, 1, 0, out p)) return null;
+    try { CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL)); return Encoding.Unicode.GetString(ManagedBlob(c)); } finally { CredFree(p); }
+  }
+  static byte[] ManagedBlob(CREDENTIAL c) { byte[] b = new byte[c.CredentialBlobSize]; Marshal.Copy(c.CredentialBlob, b, 0, b.Length); return b; }
+  public static void Delete(string target) { CredDelete(target, 1, 0); }
+}
+'@
+`;
+
+const psString = (value        ) => `'${value.replace(/'/g, "''")}'`;
+
+// The script is passed encoded and the token on stdin, so neither the token nor a readable script is on the command line.
+function powershell(exec      , body        , stdin         )                      {
+  const script = `$ErrorActionPreference = 'Stop'\n${credentialApi}\n${body}`;
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+
+  return exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], stdin);
+}
+
+function windowsKeychain(exec      )           {
+  const target = (account        ) => psString(`${service}:${account}`);
+
+  return {
+    save: async (account, token) => {
+      const result = await powershell(exec, `[SquidCredential]::Write(${target(account)}, [Console]::In.ReadLine())`, `${token}\n`);
+      if (result.code !== 0) throw new Error("Credential Manager failed");
+    },
+    load: async (account) => {
+      const result = await powershell(exec, `$v = [SquidCredential]::Read(${target(account)}); if ($v) { [Console]::Out.WriteLine($v) } else { exit 1 }`);
+      return result.code === 0 ? result.stdout.replace(/\r?\n$/, "") : undefined;
+    },
+    remove: async (account) => void (await powershell(exec, `[SquidCredential]::Delete(${target(account)})`))
+  };
+}
+
+// ── File ─────────────────────────────────────────────────────────────
+
+function fileStore(dataDir        ) {
+  const path = join(dataDir, "credentials.json");
+
+  const read = ()                         => {
+    if (!existsSync(path)) return {};
+
+    ensurePrivate(path);
+    return JSON.parse(readFileSync(path, "utf8"))                          ;
+  };
+
+  return {
+    save: (account        , token        ) => writePrivateFile(path, `${JSON.stringify({ ...read(), [account]: token }, null, 2)}\n`),
+    load: (account        ) => read()[account],
+    remove: (account        ) => {
+      const { [account]: removed, ...rest } = read();
+      if (removed !== undefined) writePrivateFile(path, `${JSON.stringify(rest, null, 2)}\n`);
+    }
+  };
+}
+
+// ── Store ────────────────────────────────────────────────────────────
+
+function keychainFor(platform                 , exec      )                       {
+  if (platform === "darwin") return macKeychain(exec);
+  if (platform === "win32") return windowsKeychain(exec);
+  if (platform === "linux") return linuxKeychain(exec);
+
+  return undefined;
+}
+
+// A keychain counts only if the token can be read back out of it.
+async function tryKeychain(keychain                      , account        , token        )                   {
+  if (!keychain) return false;
+
+  try {
+    await keychain.save(account, token);
+    return (await keychain.load(account)) === token;
+  } catch {
+    return false;
+  }
+}
+
+const fileNote = (platform                 ) => (platform === "win32" ? "No usable Credential Manager; the token is in a file in your user profile." : "No usable keychain; the token is in a file only you can read.");
+
+function createTokenStore(options                                                              )             {
+  const platform = options.platform ?? process.platform;
+  const keychain = keychainFor(platform, options.exec ?? execFile);
+  const file = fileStore(options.dataDir);
+
+  const fromKeychain = async (account        ) => {
+    try {
+      return await keychain?.load(account);
+    } catch {
+      return undefined;
+    }
+  };
+
+  return {
+    async save(account, token) {
+      if (await tryKeychain(keychain, account, token)) return { kind: "keychain" };
+
+      await keychain?.remove(account).catch(() => {});
+      file.save(account, token);
+      return { kind: "file", note: fileNote(platform) };
+    },
+
+    async load(account) {
+      const stored = await fromKeychain(account);
+      if (stored) return { token: stored, where: "keychain" };
+
+      const inFile = file.load(account);
+      return inFile ? { token: inFile, where: "file" } : undefined;
+    },
+
+    async remove(account) {
+      try {
+        await keychain?.remove(account);
+      } catch {
+        // No keychain tool: nothing there to remove.
+      }
+
+      file.remove(account);
+    }
+  };
+}
+
+return { execFile, createTokenStore };
+})();
+
+const m_agent_adapters_ts = (() => {
+const { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } = n_node_fs;
+const { join } = n_node_path;
+const { execFile,           } = m_agent_secrets_ts;
+// Adapters: Claude Code and Codex speak ACP through separate npm packages. A descriptor names the package, an exact version and its integrity;
+// the runner installs it (after asking) into <dataDir>/adapters/<id>/<version> with install scripts off and the integrity checked, and starts it by path.
+// No unpinned npx, and never a download without the person's say-so.
+
+                                                                                     
+                                 
+                                                          
+                                                   
+
+function adapterDir(dataDir        , descriptor            )         {
+  const adapter = descriptor.adapter           ;
+  return join(dataDir, "adapters", descriptor.id, adapter.version);
+}
+
+// The script that starts the adapter, or undefined when it is not installed (or not as the descriptor pins it).
+function adapterEntry(dataDir        , descriptor            )                     {
+  const adapter = descriptor.adapter;
+  if (!adapter) return undefined;
+
+  const dir = adapterDir(dataDir, descriptor);
+  const marker = join(dir, "installed.json");
+  if (!existsSync(marker)) return undefined;
+
+  try {
+    const done = JSON.parse(readFileSync(marker, "utf8"));
+    if (done.package !== adapter.package || done.version !== adapter.version || done.integrity !== adapter.integrity) return undefined;
+  } catch {
+    return undefined;
+  }
+
+  const entry = join(dir, "node_modules", ...adapter.package.split("/"), adapter.bin);
+  return existsSync(entry) ? entry : undefined;
+}
+
+                                                                          
+
+// The integrity npm recorded for the package we asked for, read from the lock file the install wrote.
+function lockedIntegrity(dir        , packageName        )                     {
+  try {
+    const lock = JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8"));
+    return lock.packages?.[`node_modules/${packageName}`]?.integrity;
+  } catch {
+    return undefined;
+  }
+}
+
+// Installs the pinned adapter. The caller has already asked the person. Scripts are off (--ignore-scripts): nothing of the package or of its
+// dependencies runs at install time. If the integrity is not the pinned one the install is removed again.
+async function installAdapter(options                                                                        )                         {
+  const adapter = options.descriptor.adapter           ;
+  const dir = adapterDir(options.dataDir, options.descriptor);
+  const exec = options.exec ?? execFile;
+
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "squid-agent-adapter", private: true }));
+
+  try {
+    const result = await exec(options.npm ?? (process.platform === "win32" ? "npm.cmd" : "npm"), ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-save", "--save-exact", "--prefix", dir, `${adapter.package}@${adapter.version}`]);
+    if (result.code !== 0) return failed(dir, `npm could not install ${adapter.package}@${adapter.version}`);
+  } catch (error) {
+    return failed(dir, `npm could not be run: ${(error         ).message}`);
+  }
+
+  const integrity = lockedIntegrity(dir, adapter.package);
+  if (integrity !== adapter.integrity) return failed(dir, `${adapter.package}@${adapter.version} is not the package this version of squid-agent was checked against (integrity differs); it was not installed`);
+
+  writeFileSync(join(dir, "installed.json"), JSON.stringify({ package: adapter.package, version: adapter.version, integrity }));
+  return adapterEntry(options.dataDir, options.descriptor) ? { ok: true } : failed(dir, `${adapter.package} has no ${adapter.bin}`);
+}
+
+function failed(dir        , message        )                {
+  rmSync(dir, { recursive: true, force: true });
+  return { ok: false, message };
+}
+
+return { adapterDir, adapterEntry, installAdapter };
+})();
+
 const m_agent_env_ts = (() => {
 
 // Rule 5: the harness starts with an environment built from this short list, not a copy of the person's.
@@ -478,38 +785,55 @@ return { baseAllowList, harnessEnvironment };
 })();
 
 const m_agent_catalogue_ts = (() => {
-const { statSync, accessSync, constants } = n_node_fs;
+const { statSync, accessSync, constants, mkdirSync, writeFileSync } = n_node_fs;
 const { homedir } = n_node_os;
-const { delimiter, join, isAbsolute } = n_node_path;
+const { delimiter, dirname, join, isAbsolute, resolve } = n_node_path;
 const { spawn } = n_node_child_process;
+const { createHash } = n_node_crypto;
 const { harnessEnvironment } = m_agent_env_ts;
 // The harness catalogue: one JSON descriptor per harness (harnesses/*.json), embedded at generate time.
 // A descriptor says how to detect a harness, start it, isolate it from the person's own settings, give it a system prompt,
 // how to recognise a permission request for the run's own Squid tools, and what it supports.
 // Everything here comes from the local catalogue; nothing the server sends can add to it.
 
-                                                          
+                                                                                    
                                   
-                                                        
+                                                                          
                                            
+                                         
                                               
 
                                                                                         
+                                                            
+                                                             
+                                                                                           
+
+// Known: written by us with what we learned about the tool. Listed: only how to find and start it (generated from the ACP registry).
+// Own: a file of the person's on this computer. The server can never add or change any of them.
+                                              
 
                           
+             
              
                       
                                                                                                       
                                            
-                                                             
+                                                                                                                                       
+                                                                                                         
+                                                                                                                            
+                                                                                                                                                                 
                                          
                                                                            
-                                         
+                                                                           
+                                             
                                                                                                         
                     
+                               
+                                                                                
+                  
   
 
-                                                                                                                                                                             
+                                                                                                                                                                                                     
                                                                                                  
 
 const idPattern = /^[a-z][a-z0-9-]{0,39}$/;
@@ -543,13 +867,36 @@ function noPermissionSkipping(id         , args          , field        )       
   if (bad) fail(id, `"${field}" carries ${bad}, a flag that skips permission requests`);
 }
 
-// The one value the runner fills in is the harness's own settings directory; a descriptor cannot ask for anything else.
+// The values the runner fills in: the harness's own settings directory and the path of the tool the person installed. Nothing else.
 const placeholderPattern = /\{([^{}]*)\}/g;
+const knownPlaceholders = new Set(["harnessHome", "toolPath"]);
 
 function onlyKnownPlaceholders(id         , values          )       {
   for (const value of values)
     for (const match of value.matchAll(placeholderPattern))
-      if (match[1] !== "harnessHome") fail(id, `unknown placeholder {${match[1]}}; only {harnessHome} is known`);
+      if (!knownPlaceholders.has(match[1])) fail(id, `unknown placeholder {${match[1]}}; only {harnessHome} and {toolPath} are known`);
+}
+
+function files(id         , value         , field        )                {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) fail(id, `"${field}" must be a list of files`);
+
+  return value.map((file     ) => {
+    const path = text(id, file?.path, `${field}.path`);
+    if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) fail(id, `"${field}" path "${path}" must stay inside the harness's own directory`);
+    return { path, content: typeof file.content === "string" ? file.content : fail(id, `"${field}" content must be text`) };
+  });
+}
+
+function parseAdapter(id         , value         )                      {
+  if (value === undefined) return undefined;
+
+  const adapter = object(id, value, "adapter");
+  const integrity = text(id, adapter.integrity, "adapter.integrity");
+  if (!/^sha512-[A-Za-z0-9+/=]+$/.test(integrity)) fail(id, `"adapter.integrity" must be an npm sha512 integrity`);
+  if (!/^\d+\.\d+\.\d+$/.test(text(id, adapter.version, "adapter.version"))) fail(id, `"adapter.version" must be an exact version, never a range or a tag`);
+
+  return { package: text(id, adapter.package, "adapter.package"), version: adapter.version, integrity, bin: text(id, adapter.bin, "adapter.bin") };
 }
 
 function parseSystemPrompt(id         , value         )                             {
@@ -562,7 +909,7 @@ function parseSystemPrompt(id         , value         )                         
   return { kind: "meta", path };
 }
 
-function parseDescriptor(source         )             {
+function parseDescriptor(source         , kind       = "known")             {
   const raw = object("?", source, "descriptor");
   const id = text("?", raw.id, "id");
   if (!idPattern.test(id)) fail(id, `"id" must be lower-case letters, digits and dashes`);
@@ -570,18 +917,31 @@ function parseDescriptor(source         )             {
   const detect = object(id, raw.detect, "detect");
   const acp = object(id, raw.acp, "acp");
   const isolation = object(id, raw.isolation, "isolation");
-  const mcpTool = object(id, object(id, raw.permissions, "permissions").mcpTool, "permissions.mcpTool");
-  const capabilities = object(id, raw.capabilities, "capabilities");
+  const permissions = raw.permissions === undefined ? {} : object(id, raw.permissions, "permissions");
+  const mcpTool = permissions.mcpTool === undefined ? undefined : object(id, permissions.mcpTool, "permissions.mcpTool");
+  const tripwire = raw.tripwire === undefined ? {} : object(id, raw.tripwire, "tripwire");
+  const localTools = raw.localTools === undefined ? {} : object(id, raw.localTools, "localTools");
+  const checked = raw.checked === undefined ? undefined : object(id, raw.checked, "checked");
+  const capabilities = raw.capabilities === undefined ? {} : object(id, raw.capabilities, "capabilities");
   if (raw.mcp !== "stdio" && raw.mcp !== undefined) fail(id, `"mcp" must be "stdio": only stdio MCP is supported`);
 
   const acpArgs = strings(id, acp.args, "acp.args");
   const isolationArgs = strings(id, isolation.args ?? [], "isolation.args");
   const isolationEnv = (isolation.env ?? {})                          ;
-  if (isolationArgs.length === 0 && Object.keys(isolationEnv).length === 0) fail(id, `"isolation" must give the harness its own settings (args or env)`);
+  const privateHome = isolation.privateHome === true;
+  const isolationFiles = files(id, isolation.files, "isolation.files");
+  if (isolationArgs.length === 0 && Object.keys(isolationEnv).length === 0 && !privateHome) fail(id, `"isolation" must give the harness its own settings (args, env or privateHome)`);
+  const toolArgs = strings(id, localTools.args ?? [], "localTools.args");
+  const toolEnv = (localTools.env ?? {})                          ;
   noPermissionSkipping(id, acpArgs, "acp.args");
   noPermissionSkipping(id, isolationArgs, "isolation.args");
+  noPermissionSkipping(id, toolArgs, "localTools.args");
+  if (kind === "known" && !checked) fail(id, `"checked" is required: "live" with the version it was run with, or "docs"`);
+  if (checked && !["live", "docs"].includes(checked.status)) fail(id, `"checked.status" must be "live" or "docs"`);
+  if (checked?.status === "live" && typeof checked.version !== "string") fail(id, `"checked.version" is required when "checked" is "live"`);
   const signIn = raw.signIn === undefined ? undefined : { args: strings(id, object(id, raw.signIn, "signIn").args, "signIn.args") };
-  onlyKnownPlaceholders(id, [...isolationArgs, ...Object.values(isolationEnv), ...(signIn?.args ?? [])]);
+  const toolFiles = files(id, localTools.files, "localTools.files");
+  onlyKnownPlaceholders(id, [...isolationArgs, ...Object.values(isolationEnv), ...(signIn?.args ?? []), ...toolArgs, ...Object.values(toolEnv), ...isolationFiles.map((f) => f.content), ...toolFiles.map((f) => f.content), ...strings(id, acp.args, "acp.args")]);
 
   return {
     id,
@@ -593,19 +953,25 @@ function parseDescriptor(source         )             {
       fallbackPaths: strings(id, detect.fallbackPaths ?? [], "detect.fallbackPaths")
     },
     acp: { command: text(id, acp.command, "acp.command"), args: acpArgs },
-    isolation: { args: isolationArgs, env: isolationEnv },
+    kind,
+    isolation: { args: isolationArgs, env: isolationEnv, privateHome, files: isolationFiles },
+    localTools: { args: toolArgs, env: toolEnv, files: toolFiles, meta: localTools.meta === undefined ? undefined : object(id, localTools.meta, "localTools.meta"), unswitchable: typeof localTools.unswitchable === "string" ? localTools.unswitchable : undefined },
     signIn,
-    systemPrompt: parseSystemPrompt(id, raw.systemPrompt),
-    permissions: { mcpTool: { toolName: text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") } },
-    capabilities: { loadSession: capabilities.loadSession === true, cancel: capabilities.cancel === true, usage: capabilities.usage === true, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
-    envPass: strings(id, object(id, raw.env ?? { pass: [] }, "env").pass ?? [], "env.pass")
+    systemPrompt: raw.systemPrompt === undefined ? { kind: "firstPrompt" } : parseSystemPrompt(id, raw.systemPrompt),
+    permissions: { mcpTool: mcpTool && { toolName: text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") }, nameFields: strings(id, permissions.nameFields ?? [], "permissions.nameFields") },
+    tripwire: { allowReadsUnderHome: tripwire.allowReadsUnderHome === true },
+    capabilities: { loadSession: capabilities.loadSession !== false, cancel: capabilities.cancel !== false, usage: capabilities.usage !== false, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
+    envPass: strings(id, object(id, raw.env ?? { pass: [] }, "env").pass ?? [], "env.pass"),
+    adapter: parseAdapter(id, raw.adapter),
+    checked: checked && { status: checked.status, version: typeof checked.version === "string" ? checked.version : undefined },
+    source
   };
 }
 
-function buildCatalogue(sources           )            {
-  const byId = new Map                    ();
+function buildCatalogue(sources           , kind       = "known", base            )            {
+  const byId = new Map                    (base?.all().map((d) => [d.id, d]));
 
-  for (const descriptor of sources.map(parseDescriptor)) {
+  for (const descriptor of sources.map((source) => parseDescriptor(source, kind))) {
     if (byId.has(descriptor.id)) throw new Error(`harness "${descriptor.id}" is described twice`);
     byId.set(descriptor.id, descriptor);
   }
@@ -613,21 +979,53 @@ function buildCatalogue(sources           )            {
   return { get: (id) => byId.get(id), all: () => [...byId.values()] };
 }
 
+// A stable fingerprint of a descriptor: a check is valid only for the descriptor it was run with.
+function descriptorHash(descriptor            )         {
+  const canonical = (value         )          => (Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, canonical((value                           )[k])])) : value);
+  return createHash("sha256").update(JSON.stringify(canonical(descriptor.source))).digest("hex");
+}
+
 // ── Starting ─────────────────────────────────────────────────────────
 
-// The command and arguments to start a harness's ACP server: its own arguments, then the ones that isolate it from the person's settings.
-function launchSpec(descriptor            , executable        , harnessHome        )                                                                   {
-  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome);
+// The per-user folders a tool looks in: all pointed into the harness's own directory, so none of the person's settings, rules,
+// MCP servers, plugins or hooks are found.
+function privateHomeEnv(harnessHome        )                         {
+  const at = (name        ) => join(harnessHome, "home", name);
+  return { HOME: at(""), USERPROFILE: at(""), APPDATA: at("AppData-Roaming"), LOCALAPPDATA: at("AppData-Local"), XDG_CONFIG_HOME: at(".config"), XDG_DATA_HOME: at(".local-share"), XDG_CACHE_HOME: at(".cache"), XDG_STATE_HOME: at(".local-state") };
+}
 
-  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args].map(fill), env: Object.fromEntries(Object.entries(descriptor.isolation.env).map(([name, value]) => [name, fill(value)])) };
+                                                                                      
+
+// The command, arguments and environment to start a harness's ACP server: its own arguments, then the ones that isolate it from the person's
+// settings and the ones that switch its local tools off. `toolPath` is the tool the person installed (an adapter must use it, not a second copy).
+function launchSpec(descriptor            , executable        , harnessHome        , toolPath         = executable)         {
+  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", toolPath);
+  const env = { ...(descriptor.isolation.privateHome ? privateHomeEnv(harnessHome) : {}), ...descriptor.isolation.env, ...descriptor.localTools.env };
+
+  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args, ...descriptor.localTools.args].map(fill), env: Object.fromEntries(Object.entries(env).map(([name, value]) => [name, fill(value)])) };
+}
+
+// Writes the settings files a descriptor wants in the harness's own directory (to switch local tools off, for instance). Always inside it.
+function writeHarnessFiles(descriptor            , harnessHome        , toolPath        )       {
+  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", toolPath);
+
+  for (const file of [...descriptor.isolation.files, ...descriptor.localTools.files]) {
+    const target = resolve(harnessHome, file.path);
+    if (!target.startsWith(resolve(harnessHome))) throw new Error(`harness file ${file.path} is outside the harness's directory`);
+
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    writeFileSync(target, fill(file.content), { mode: 0o600 });
+  }
+
+  if (descriptor.isolation.privateHome) for (const dir of Object.values(privateHomeEnv(harnessHome))) mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
 // The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none.
 function signInSpec(descriptor            , executable        , harnessHome        )                                                                               {
   if (!descriptor.signIn) return undefined;
 
-  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome);
-  return { command: executable, args: descriptor.signIn.args.map(fill), env: Object.fromEntries(Object.entries(descriptor.isolation.env).map(([name, value]) => [name, fill(value)])) };
+  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", executable);
+  return { command: executable, args: descriptor.signIn.args.map(fill), env: launchSpec(descriptor, executable, harnessHome).env };
 }
 
 // The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.
@@ -638,17 +1036,24 @@ function signInHint(descriptor            , harnessHome        )                
   return [descriptor.detect.command, ...descriptor.signIn.args.map((arg) => quote(arg.replaceAll("{harnessHome}", harnessHome)))].join(" ");
 }
 
-// Where the descriptor puts the system prompt in session/new; a harness with no such slot gets it in front of the first prompt instead.
+function merged(into                     , from                     )                      {
+  for (const [key, value] of Object.entries(from)) into[key] = value && typeof value === "object" && !Array.isArray(value) && into[key] && typeof into[key] === "object" ? merged(into[key], value) : structuredClone(value);
+  return into;
+}
+
+// What the descriptor adds to session/new's _meta: the system prompt where the harness takes it (a harness with no such slot gets it in front
+// of the first prompt instead) and whatever switches its local tools off.
 function systemPromptParams(descriptor            , prompt        )                          {
-  if (descriptor.systemPrompt.kind !== "meta") return {};
+  const meta                      = descriptor.localTools.meta ? structuredClone(descriptor.localTools.meta) : {};
 
-  const path = [...descriptor.systemPrompt.path];
-  const leaf = path.pop()          ;
-  const meta                      = {};
-  const inner = path.reduce((node, key) => (node[key] = {}), meta);
-  inner[leaf] = prompt;
+  if (descriptor.systemPrompt.kind === "meta") {
+    const path = [...descriptor.systemPrompt.path];
+    const leaf = path.pop()          ;
+    const inner = path.reduce((node, key) => (node[key] ??= {}), meta);
+    inner[leaf] = prompt;
+  }
 
-  return { _meta: meta };
+  return Object.keys(meta).length === 0 ? {} : { _meta: merged({}, meta) };
 }
 
 // ── Detection ────────────────────────────────────────────────────────
@@ -707,7 +1112,7 @@ async function detectHarness(descriptor            , envSource                  
   return { ...base, executable, ready: true, version: descriptor.detect.versionPattern.exec(output)?.[1] ?? null, problem: null };
 }
 
-return { parseDescriptor, buildCatalogue, launchSpec, signInSpec, signInHint, systemPromptParams, resolveExecutable, detectHarness };
+return { parseDescriptor, buildCatalogue, descriptorHash, launchSpec, writeHarnessFiles, signInSpec, signInHint, systemPromptParams, resolveExecutable, detectHarness };
 })();
 
 const m_agent_channel_ts = (() => {
@@ -729,13 +1134,14 @@ const { createInterface } = n_node_readline;
                                                 
 
                                                                                 
-                                                                                                                   
+// `tools` are the tool names the proxy has seen the server list (filled in by the proxy over the channel): a harness may only call those.
+                                                                                                                                       
 
 class TokenChannel {
            address        ;
                    server        ;
                    dir                    ;
-                   links = new Map                                                          ();
+                   links = new Map                                                                              ();
 
           constructor(server        , address        , dir                    ) {
     this.server = server;
@@ -758,11 +1164,12 @@ class TokenChannel {
 
   register()       {
     const nonce = randomBytes(24).toString("hex");
-    const entry                                                   = { current: null };
+    const entry                                                                       = { current: null, tools: new Set() };
     this.links.set(nonce, entry);
 
     return {
       nonce,
+      tools: entry.tools,
       setCredentials: (credentials) => {
         entry.current = credentials;
         entry.socket?.write(`${JSON.stringify({ credentials })}\n`);
@@ -786,11 +1193,25 @@ class TokenChannel {
     socket.on("error", () => {});
     socket.setTimeout(10_000, () => socket.destroy());
 
-    lines.once("line", (line) => this.hello(socket, line));
+    let entry                                    ;
+    lines.on("line", (line) => {
+      if (!entry) entry = this.hello(socket, line);
+      else this.learn(entry, line);
+    });
     lines.on("close", () => socket.destroy());
   }
 
-          hello(socket        , line        )       {
+  // The proxy reports the tool names it saw the server list.
+          learn(entry                        , line        )       {
+    try {
+      const tools = JSON.parse(line)?.tools;
+      if (Array.isArray(tools)) for (const name of tools) if (typeof name === "string" && name.length <= 128) entry.tools.add(name);
+    } catch {
+      // Not for us.
+    }
+  }
+
+          hello(socket        , line        )                                     {
     const nonce = parseNonce(line);
     const entry = nonce === undefined ? undefined : this.links.get(nonce);
     if (!entry || entry.socket) return void socket.destroy();
@@ -802,6 +1223,7 @@ class TokenChannel {
     });
 
     socket.write(`${JSON.stringify({ ok: true })}\n${JSON.stringify({ credentials: entry.current })}\n`);
+    return entry;
   }
 }
 
@@ -986,91 +1408,6 @@ function signalTree(child              , signal                       )       {
 return { AcpError, AcpExitError, AcpClient };
 })();
 
-const m_agent_permissions_ts = (() => {
-const { randomBytes } = n_node_crypto;
-// Rules 2 and 3: what the harness may do when it asks for permission.
-// Only a tool of the run's own Squid MCP server is allowed, found by the exact server name in the request's structured fields
-// (never by the word "squid" in a title), and only once per tool call id: Squid's "ask the person" arrives as a second request
-// for the same call, and allowing it would press "yes" for the person. Everything else, including every shape this code does not know, is rejected.
-
-                                          
-                                                   
-
-// The name one live session registers its stdio proxy under in session/new, and the only server name its permission requests may carry.
-// Never a name a person would choose by hand (the README suggests "squid" for their own server), and different for every session,
-// so a harness that cannot isolate itself fully and still loads the person's own MCP servers cannot get them trusted.
-function newServerName()         {
-  return `squid-run-${randomBytes(4).toString("hex")}`;
-}
-
-                                                                  
-                                                                                               
-                                                                                   
-
-const toolNamePattern = /^[A-Za-z0-9_.:-]{1,128}$/;
-
-function field(root         , path        )          {
-  return path.split(".").reduce         ((node, key) => (node && typeof node === "object" && Object.hasOwn(node, key) ? (node                           )[key] : undefined), root);
-}
-
-// Why a request is not one of the run's own Squid tools, or undefined when it is.
-function foreignReason(toolCall         , ctx                   )                     {
-  if (!toolCall || typeof toolCall !== "object") return "the request carries no tool call";
-  if (field(toolCall, "name") !== ctx.shape.toolName) return "it is not an MCP tool call";
-  if (field(toolCall, ctx.shape.serverField) !== ctx.serverName) return "it is not a tool of the Squid server";
-
-  const tool = field(toolCall, ctx.shape.toolField);
-  if (typeof tool !== "string" || !toolNamePattern.test(tool)) return "the tool is not named";
-
-  return undefined;
-}
-
-// Whether a tool call (a permission request's or a tool_call update's) is one of this session's own Squid tools; records nothing.
-function isSquidTool(toolCall         , ctx                   )          {
-  return foreignReason(toolCall, ctx) === undefined;
-}
-
-function repeatReason(toolCall         , ctx                   )                     {
-  const id = field(toolCall, "toolCallId");
-  if (typeof id !== "string" || id === "") return "the tool call has no id";
-  if (ctx.seen.has(id)) return "a second request for a call already allowed";
-
-  return undefined;
-}
-
-function pick(options         , kinds          )                {
-  if (!Array.isArray(options)) return null;
-
-  for (const kind of kinds) {
-    const found = options.find((option                  ) => option && option.kind === kind && typeof option.optionId === "string");
-    if (found) return found.optionId;
-  }
-
-  return null;
-}
-
-function reject(options         , reason        )           {
-  return { allow: false, optionId: pick(options, ["reject_once", "reject_always"]), reason };
-}
-
-// Records the call id when it allows, so the same call cannot be allowed twice.
-function decidePermission(params         , ctx                   )           {
-  const toolCall = field(params, "toolCall");
-  const options = field(params, "options");
-
-  const why = foreignReason(toolCall, ctx) ?? repeatReason(toolCall, ctx);
-  if (why) return reject(options, why);
-
-  const allowOnce = pick(options, ["allow_once"]);
-  if (allowOnce === null) return reject(options, "no one-time allow option was offered");
-
-  ctx.seen.add(field(toolCall, "toolCallId")          );
-  return { allow: true, optionId: allowOnce, reason: "a tool of the run's own Squid server" };
-}
-
-return { newServerName, isSquidTool, decidePermission };
-})();
-
 const m_agent_workdir_ts = (() => {
 const { mkdirSync, rmSync, lstatSync } = n_node_fs;
 const { join } = n_node_path;
@@ -1135,10 +1472,159 @@ function sweepWorkdirs(dataDir        )       {
 return { assertGuid, harnessHomeOf, workRoot, workdirPath, createWorkdir, removeWorkdir, sweepWorkdirs };
 })();
 
+const m_agent_launch_ts = (() => {
+const { adapterEntry } = m_agent_adapters_ts;
+const { launchSpec, writeHarnessFiles,                 } = m_agent_catalogue_ts;
+const { harnessEnvironment } = m_agent_env_ts;
+const { harnessHomeOf } = m_agent_workdir_ts;
+// How a harness process is started: its own arguments, the ones that isolate it and switch its local tools off, an environment from the short
+// allow list plus the descriptor's own, the settings files the descriptor wants in the harness's own directory, and an adapter started by path.
+// One place for the session pool, the readiness probe and the safety check, so all three start the harness the same way.
+
+                                             
+                                                                                
+                                              
+                                             
+                                       
+
+                                                                                                                                                                        
+
+function buildLaunch(options               )         {
+  const { descriptor, executable } = options;
+  const home = harnessHomeOf(options.dataDir, descriptor.id);
+  const spec = launchSpec(descriptor, executable, home);
+  const env = { ...harnessEnvironment(options.env, descriptor.envPass), ...spec.env };
+  writeHarnessFiles(descriptor, home, executable);
+
+  if (!descriptor.adapter) return { command: spec.command, args: spec.args, env, cwd: options.cwd, killGraceMs: options.killGraceMs };
+
+  const entry = adapterEntry(options.dataDir, descriptor);
+  if (!entry) throw new Error(`the ${descriptor.displayName} adapter is not installed`);
+
+  return { command: process.execPath, args: [entry, ...spec.args], env, cwd: options.cwd, killGraceMs: options.killGraceMs };
+}
+
+return { buildLaunch };
+})();
+
+const m_agent_permissions_ts = (() => {
+const { randomBytes } = n_node_crypto;
+// Rules 2 and 3: what the harness may do when it asks for permission.
+// Only a tool of the run's own Squid MCP server is allowed, found by the exact server name in the request's structured fields
+// (never by the word "squid" in a title), and only once per tool call id: Squid's "ask the person" arrives as a second request
+// for the same call, and allowing it would press "yes" for the person. Everything else, including every shape this code does not know, is rejected.
+
+                                          
+                                                   
+
+// The name one live session registers its stdio proxy under in session/new, and the only server name its permission requests may carry.
+// Never a name a person would choose by hand (the README suggests "squid" for their own server), and different for every session,
+// so a harness that cannot isolate itself fully and still loads the person's own MCP servers cannot get them trusted.
+function newServerName()         {
+  return `squid-run-${randomBytes(4).toString("hex")}`;
+}
+
+                                                                  
+// `shape` is a structured way to read the server and tool (a harness that reports them in separate fields); `tools` are the names our own proxy
+// really listed (filled in as it sees tools/list); `nameFields` are further fields a tool names the call in (besides title and name).
+                                                                                                                                                       
+                                                                                   
+
+const toolNamePattern = /^[A-Za-z0-9_.:-]{1,128}$/;
+// A call of these kinds is the harness's own tool (a command, a file write, a download): never a Squid tool, whatever it is called.
+const localKinds = new Set(["execute", "edit", "delete", "move", "fetch"]);
+
+function field(root         , path        )          {
+  return path.split(".").reduce         ((node, key) => (node && typeof node === "object" && Object.hasOwn(node, key) ? (node                           )[key] : undefined), root);
+}
+
+// The usual ways a harness writes "this server's tool" in a title or a name. A name has to EQUAL one of them, for a tool we listed; never "contain".
+function spellings(server        , tool        )           {
+  return [`mcp__${server}__${tool}`, `${server}__${tool}`, `${server}_${tool}`, `${server}-${tool}`, `${server}/${tool}`, `${server}.${tool}`, `mcp.${server}.${tool}`, `${tool} (${server} MCP Server)`, `${tool} (${server} MCP server)`];
+}
+
+function recognisedByName(toolCall         , ctx                   )          {
+  const kind = field(toolCall, "kind");
+  if (typeof kind === "string" && localKinds.has(kind)) return false;
+  if (!ctx.tools || ctx.tools.size === 0) return false;
+
+  const named = ["title", "name", ...(ctx.nameFields ?? [])].map((path) => field(toolCall, path)).filter((value)                  => typeof value === "string");
+  if (named.length === 0) return false;
+
+  const spelled = new Set([...ctx.tools].flatMap((tool) => spellings(ctx.serverName, tool)));
+  return named.some((name) => spelled.has(name));
+}
+
+function recognisedByFields(toolCall         , ctx                   )                     {
+  if (!ctx.shape) return "its server cannot be read from its fields";
+  if (field(toolCall, "name") !== ctx.shape.toolName) return "it is not an MCP tool call";
+  if (field(toolCall, ctx.shape.serverField) !== ctx.serverName) return "it is not a tool of the Squid server";
+
+  const tool = field(toolCall, ctx.shape.toolField);
+  if (typeof tool !== "string" || !toolNamePattern.test(tool)) return "the tool is not named";
+
+  return undefined;
+}
+
+// Why a request is not one of the run's own Squid tools, or undefined when it is.
+function foreignReason(toolCall         , ctx                   )                     {
+  if (!toolCall || typeof toolCall !== "object") return "the request carries no tool call";
+  if (recognisedByName(toolCall, ctx)) return undefined;
+
+  return recognisedByFields(toolCall, ctx) ?? undefined;
+}
+
+// Whether a tool call (a permission request's or a tool_call update's) is one of this session's own Squid tools; records nothing.
+function isSquidTool(toolCall         , ctx                   )          {
+  return foreignReason(toolCall, ctx) === undefined;
+}
+
+function repeatReason(toolCall         , ctx                   )                     {
+  const id = field(toolCall, "toolCallId");
+  if (typeof id !== "string" || id === "") return "the tool call has no id";
+  if (ctx.seen.has(id)) return "a second request for a call already allowed";
+
+  return undefined;
+}
+
+function pick(options         , kinds          )                {
+  if (!Array.isArray(options)) return null;
+
+  for (const kind of kinds) {
+    const found = options.find((option                  ) => option && option.kind === kind && typeof option.optionId === "string");
+    if (found) return found.optionId;
+  }
+
+  return null;
+}
+
+function reject(options         , reason        )           {
+  return { allow: false, optionId: pick(options, ["reject_once", "reject_always"]), reason };
+}
+
+// Records the call id when it allows, so the same call cannot be allowed twice.
+function decidePermission(params         , ctx                   )           {
+  const toolCall = field(params, "toolCall");
+  const options = field(params, "options");
+
+  const why = foreignReason(toolCall, ctx) ?? repeatReason(toolCall, ctx);
+  if (why) return reject(options, why);
+
+  const allowOnce = pick(options, ["allow_once"]);
+  if (allowOnce === null) return reject(options, "no one-time allow option was offered");
+
+  ctx.seen.add(field(toolCall, "toolCallId")          );
+  return { allow: true, optionId: allowOnce, reason: "a tool of the run's own Squid server" };
+}
+
+return { newServerName, spellings, isSquidTool, decidePermission };
+})();
+
 const m_agent_session_ts = (() => {
 const { AcpClient, AcpError, AcpExitError } = m_agent_acp_ts;
-const { launchSpec, systemPromptParams,                                 } = m_agent_catalogue_ts;
-const { harnessEnvironment } = m_agent_env_ts;
+const { systemPromptParams,                                 } = m_agent_catalogue_ts;
+const { buildLaunch } = m_agent_launch_ts;
+const { resolve: resolvePath, sep } = n_node_path;
 const { decidePermission, isSquidTool, newServerName,                        } = m_agent_permissions_ts;
 const { assertGuid, createWorkdir, harnessHomeOf, removeWorkdir } = m_agent_workdir_ts;
 const { AbortedError } = m_agent_api_ts;
@@ -1148,8 +1634,9 @@ const { AbortedError } = m_agent_api_ts;
 // A process in use stays alive; an idle one is closed after a few minutes and a later run loads the session again.
 
                                                              
-                                                                                                 
-                                              
+                                                                                     
+                                          
+                                                        
                                                                                                         
                                                                                        
                                         
@@ -1174,6 +1661,13 @@ const { AbortedError } = m_agent_api_ts;
 
 const defaultIdleMs = 5 * 60_000;
 
+// A tool ran by itself, without asking: it does not ask, so it is stopped (see LiveSession.tripwire).
+class TripwireError extends Error {
+  constructor() {
+    super("The tool ran something on this computer without asking, so it was stopped");
+  }
+}
+
 // A harness gets this long to answer initialize, session/new or session/load; the turn itself has no time limit.
 class StartTimeoutError extends Error {
   static          defaultMs = 60_000;
@@ -1188,6 +1682,10 @@ const nudgeText = "Only Squid's tools exist here: there are no files, shell, bro
 
 // ── A live session ───────────────────────────────────────────────────
 
+function hasOutput(update     )          {
+  return (update.rawOutput !== undefined && update.rawOutput !== null && update.rawOutput !== "") || (Array.isArray(update.content) && update.content.length > 0);
+}
+
                                                                                                                                                          
 
 class LiveSession {
@@ -1195,6 +1693,8 @@ class LiveSession {
            descriptor            ;
            workdir        ;
            serverName = newServerName();
+  tripped                           ;
+                   home        ;
   sessionId = "";
   model                = null;
   idleTimer                            ;
@@ -1207,7 +1707,8 @@ class LiveSession {
                    killWaitMs        ;
                    onRefused                                                    ;
 
-  constructor(conversationId        , descriptor            , workdir        , onRefused                                                    , killGraceMs = 3000) {
+  constructor(conversationId        , descriptor            , workdir        , onRefused                                                    , killGraceMs = 3000, home = "") {
+    this.home = home;
     this.killWaitMs = killGraceMs * 2 + 2000;
     this.conversationId = conversationId;
     this.descriptor = descriptor;
@@ -1260,12 +1761,37 @@ class LiveSession {
     if (method !== "session/update" || this.loading || params?.sessionId !== this.sessionId) return;
 
     const update = params.update;
+    if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") this.tripwire(update);
     // A harness that calls a Squid tool without asking: the text before it goes out now, though the call itself cannot be held back.
     if (update?.sessionUpdate === "tool_call" && this.turn && isSquidTool(update, this.turn.permissions)) void this.turn.beforeTool().catch(() => {});
     if (update?.sessionUpdate !== "agent_message_chunk" || update.content?.type !== "text" || typeof update.content.text !== "string") return;
 
     this.turn?.onText(update.content.text);
     if (this.turn) this.turn.textChars += update.content.text.length;
+  }
+
+          permissionContext()                    {
+    return { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: this.turn?.permissions.seen ?? new Set(), tools: this.link.tools, nameFields: this.descriptor.permissions.nameFields };
+  }
+
+  // A tool call that is not one of the run's Squid tools and still RUNS (output, or finished) was never allowed by us: the tool does not ask.
+  // It is stopped at once. Harmless internal things (thinking, a mode change, and for a tool that reads its own tool definitions, reads inside its own directory) are a short explicit list.
+          tripwire(update     )       {
+    if (this.tripped || this.loading || !this.turn) return;
+
+    const ran = update.status === "completed" || (update.status === "in_progress" && hasOutput(update));
+    if (!ran || isSquidTool(update, this.permissionContext()) || this.harmless(update)) return;
+
+    this.tripped = new TripwireError();
+    this.acp.kill();
+  }
+
+          harmless(update     )          {
+    if (update.kind === "think" || update.kind === "switch_mode") return true;
+    if (!this.descriptor.tripwire.allowReadsUnderHome || update.kind !== "read" || !this.home) return false;
+
+    const locations                       = Array.isArray(update.locations) ? update.locations : [];
+    return locations.length > 0 && locations.every((l) => typeof l.path === "string" && resolvePath(l.path).startsWith(resolvePath(this.home) + sep));
   }
 
           async onRequest(method        , params     )                   {
@@ -1330,13 +1856,15 @@ class LiveSession {
   // ── A turn ─────────────────────────────────────────────────────────
 
   async runTurn(text        , onText                        , beforeTool                      = async () => {})                      {
-    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set() }, refused: 0, textChars: 0, onText, beforeTool };
+    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set(), tools: this.link.tools, nameFields: this.descriptor.permissions.nameFields }, refused: 0, textChars: 0, onText, beforeTool };
     this.turnMark = this.acp.stderrMark;
 
     try {
       let result = await this.prompt(text);
       if (this.shouldNudge(result.stopReason)) result = this.add(result, await this.nudge());
       return result;
+    } catch (error) {
+      throw this.tripped ?? error;
     } finally {
       this.turn = undefined;
     }
@@ -1449,7 +1977,7 @@ class HarnessSessions {
 
     const workdir = createWorkdir(this.deps.dataDir, request.conversationId);
     const link = this.deps.channel.register();
-    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool), this.killGraceMs);
+    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool), this.killGraceMs, this.harnessHome(request.descriptor));
     let timer                            ;
     let stop                          ;
 
@@ -1492,10 +2020,7 @@ class HarnessSessions {
   }
 
           launch(request             , workdir        )                                             {
-    const spec = launchSpec(request.descriptor, request.executable, this.harnessHome(request.descriptor));
-    const env = { ...harnessEnvironment(this.deps.env(), request.descriptor.envPass), ...spec.env };
-
-    return { command: spec.command, args: spec.args, env, cwd: workdir, killGraceMs: this.killGraceMs };
+    return buildLaunch({ dataDir: this.deps.dataDir, env: this.deps.env(), descriptor: request.descriptor, executable: request.executable, cwd: workdir, killGraceMs: this.killGraceMs });
   }
 
           mcpServers(link      , name        )            {
@@ -1515,7 +2040,7 @@ class HarnessSessions {
   }
 }
 
-return { StartTimeoutError, nudgeText, LiveSession, HarnessSessions };
+return { TripwireError, StartTimeoutError, nudgeText, LiveSession, HarnessSessions };
 })();
 
 const m_agent_failures_ts = (() => {
@@ -1755,6 +2280,7 @@ const { TextBatcher } = m_agent_batcher_ts;
 const { assertGuid } = m_agent_workdir_ts;
 const { shortId,          } = m_agent_ui_ts;
 const {                                                } = m_agent_catalogue_ts;
+const { TripwireError,                                                         } = m_agent_session_ts;
 // One run, from the moment Squid hands it over to its finish call: check it, open the harness session, give the harness the person's message,
 // send its text back in small batches, answer Cancelling and Lost, report how it ended. Squid learns of tool calls and approvals from its own /mcp,
 // so the runner reports text and the way the turn ended, and nothing else of substance.
@@ -1766,7 +2292,7 @@ const {                                                } = m_agent_catalogue_ts;
                                           
                                             
                                                                                 
-                                                                             
+                                                                                                      
 
                                                                                                                                                                                                                                                                                  
 
@@ -1816,6 +2342,7 @@ class Connectivity {
                      
                                                         
                                                 
+                                               
                     
                        
                         
@@ -1925,6 +2452,8 @@ class RunWorker {
 
     const detected = await this.deps.detect(descriptor);
     if (detected.needsSignIn) throw new RunRejected("HarnessNotSignedIn", signInSentence(descriptor));
+    if (detected.action === "check") throw new RunRejected("HarnessUnavailable", `${descriptor.displayName} has not passed the safety check yet. Run \`${runCommand} check ${descriptor.id}\` on that computer`);
+    if (detected.action === "install-adapter") throw new RunRejected("HarnessUnavailable", `${descriptor.displayName} needs its adapter installed. Run \`${runCommand} check ${descriptor.id}\` on that computer`);
     if (!detected.ready || !detected.executable) throw new RunRejected("HarnessUnavailable", detected.problem ?? `${descriptor.displayName} is not ready`);
 
     return { descriptor, detected, executable: detected.executable };
@@ -1949,10 +2478,17 @@ class RunWorker {
           verdict(result                                        , live             )          {
     if (this.tooLong) return { outcome: "failed", error: { kind: "HarnessFailed", message: "The answer is longer than Squid accepts" }, usage: null };
     if (this.status === "Cancelling") return { outcome: "cancelled", error: null, usage: result.turn?.usage ?? null };
+    if (result.error instanceof TripwireError) return { outcome: "failed", error: this.tripwireFailure(), usage: null };
     if (result.error) return { outcome: "failed", error: this.withHint(classifyFailure(result.error, live.stderrTail)), usage: null };
 
     const turn = result.turn              ;
     return { ...stopReasonOutcome(turn.stopReason), usage: turn.usage };
+  }
+
+  // The tool ran something without asking: the run ends as failed, in a plain sentence, and the harness must pass the check again.
+          tripwireFailure()          {
+    if (this.plan) this.deps.onTripwire(this.plan.descriptor);
+    return { kind: "HarnessFailed", message: `The tool ran something on this computer without asking, so it was stopped. Run \`${runCommand} check ${this.plan?.descriptor.id ?? ""}\` on that computer`.slice(0, 190) };
   }
 
   // A harness that is signed out in its private directory (it may be signed in elsewhere, for the person's own use) says what to run; the server keeps only 200 characters.
@@ -2137,22 +2673,19 @@ const m_agent_probe_ts = (() => {
 const { mkdirSync, mkdtempSync, rmSync } = n_node_fs;
 const { join } = n_node_path;
 const { AcpClient } = m_agent_acp_ts;
-const { launchSpec,                 } = m_agent_catalogue_ts;
-const { harnessEnvironment } = m_agent_env_ts;
+const { buildLaunch } = m_agent_launch_ts;
 const { classifyFailure } = m_agent_failures_ts;
 const { StartTimeoutError } = m_agent_session_ts;
-const { harnessHomeOf } = m_agent_workdir_ts;
 // Is a harness ready to answer? Installed is not enough: it must also be signed in, in the runner's own isolated settings directory.
 // The check starts the harness there, opens one session and stops it: no prompt is sent and Squid is not involved.
 
                                                          
                                  
                                      
-                                                             
-                                              
+                                                 
+                                          
                                                 
                                                  
-                                             
 
                                                                                             
                                                                                                                                       
@@ -2162,10 +2695,8 @@ const notSignedInProblem = "Not signed in for Squid yet";
 async function probeHarness(options              , descriptor            , executable        )                       {
   mkdirSync(join(options.dataDir, "probe"), { recursive: true, mode: 0o700 });
   const dir = mkdtempSync(join(options.dataDir, "probe", "p-"));
-  const spec = launchSpec(descriptor, executable, harnessHomeOf(options.dataDir, descriptor.id));
-  const env = { ...harnessEnvironment(options.env(), descriptor.envPass), ...spec.env };
   const startMs = options.startMs ?? StartTimeoutError.defaultMs;
-  const acp = new AcpClient({ command: spec.command, args: spec.args, env, cwd: dir, killGraceMs: options.killGraceMs }, { onNotification: () => {}, onRequest: async () => ({}) });
+  const acp = new AcpClient(buildLaunch({ dataDir: options.dataDir, env: options.env(), descriptor, executable, cwd: dir, killGraceMs: options.killGraceMs }), { onNotification: () => {}, onRequest: async () => ({}) });
   let timer                            ;
 
   try {
@@ -2193,7 +2724,7 @@ return { notSignedInProblem, probeHarness };
 
 const m_agent_runner_ts = (() => {
 const { SquidApi, RunnerRevokedError, AbortedError, retrying,                       } = m_agent_api_ts;
-const { detectHarness,                                                } = m_agent_catalogue_ts;
+const { detectHarness,                                                             } = m_agent_catalogue_ts;
 const { RunWorker, Connectivity, defaultSettings,               } = m_agent_worker_ts;
 const { runCommand } = m_agent_command_ts;
 const { notSignedInProblem,                  } = m_agent_probe_ts;
@@ -2201,7 +2732,7 @@ const { notSignedInProblem,                  } = m_agent_probe_ts;
 // notice when the computer has slept, and stop cleanly (cancel running work, close harnesses, remove folders).
 
                                                                                                        
-                                                                                               
+                                                                                                            
                                                                                       
                                           
                                                                   
@@ -2224,8 +2755,12 @@ const protocolVersion = 1;
                                                          
                                                                                                            
                                                                               
-                                                                                                                               
-                                                             
+                                                                                                                                                
+                                                                                                                  
+                                                                                                           
+                                                                     
+                                                                                                                                                    
+                                                                             
   
 
                                                  
@@ -2256,7 +2791,7 @@ function watchForSleep(options                                                  
 // ── The runner ───────────────────────────────────────────────────────
 
 function toHarness(found          )          {
-  return { id: found.id, displayName: found.displayName, version: found.version, ready: found.ready, problem: found.problem };
+  return { id: found.id, displayName: found.displayName, version: found.version, ready: found.ready, problem: found.problem, action: found.ready ? null : (found.action ?? (found.needsSignIn ? "sign-in" : null)) };
 }
 
 class Runner {
@@ -2292,7 +2827,7 @@ class Runner {
     let presence                            ;
     const schedule = () => {
       // Often while a harness waits for its sign-in (it may be done from another terminal), rarely otherwise.
-      presence = setTimeout(() => void this.refreshAndAnnounce().finally(() => !stop.aborted && schedule()), this.signedOut.length > 0 ? this.settings.signInRecheckMs : this.settings.presenceMs);
+      presence = setTimeout(() => void this.refreshAndAnnounce().finally(() => !stop.aborted && schedule()), this.waiting.length > 0 ? this.settings.signInRecheckMs : this.settings.presenceMs);
       presence.unref?.();
     };
     schedule();
@@ -2323,10 +2858,14 @@ class Runner {
     if (!installed.ready || !installed.executable) return installed;
     if (known?.ready) return { ...installed, ready: true };
 
-    const probe = await this.deps.probe(descriptor, installed.executable);
-    if (probe.ok) return installed;
+    const needed = this.deps.prerequisite?.(descriptor, installed);
+    if (needed) return { ...installed, ready: false, action: needed.action, problem: needed.problem };
 
-    return { ...installed, ready: false, needsSignIn: probe.signedOut, problem: probe.signedOut ? notSignedInProblem : `Could not start: ${probe.message}` };
+    const probe = await this.deps.probe(descriptor, installed.executable);
+    if (!probe.ok) return { ...installed, ready: false, needsSignIn: probe.signedOut, action: probe.signedOut ? "sign-in" : null, problem: probe.signedOut ? notSignedInProblem : `Could not start: ${probe.message}` };
+
+    if (this.deps.checked && !this.deps.checked(descriptor, installed)) return { ...installed, ready: false, action: "check", problem: "Safety check needed" };
+    return installed;
   }
 
   // A run asks for a harness that is not ready: look again first, it may have been signed in since.
@@ -2344,13 +2883,27 @@ class Runner {
     const known = this.detected.get(descriptor.id);
     if (!known || known.needsSignIn) return;
 
-    this.detected.set(descriptor.id, { ...known, ready: false, needsSignIn: true, problem: notSignedInProblem });
+    this.detected.set(descriptor.id, { ...known, ready: false, needsSignIn: true, action: "sign-in", problem: notSignedInProblem });
     this.deps.out.event(`${descriptor.displayName} is signed out for Squid. Run \`${runCommand} sign-in ${descriptor.id}\` on this computer.`);
     void this.announce(this.halt).catch(() => {});
   }
 
-          get signedOut()               {
-    return this.deps.catalogue.all().filter((d) => this.detected.get(d.id)?.needsSignIn);
+  // The harnesses waiting for the person to do something, with what.
+          get waiting()                                               {
+    return this.deps.catalogue.all().flatMap((descriptor) => {
+      const action = this.detected.get(descriptor.id)?.action;
+      return action ? [{ descriptor, action }] : [];
+    });
+  }
+
+  // A harness stopped by the tripwire must pass the safety check again before it answers.
+  markNeedsCheck(descriptor            )       {
+    const known = this.detected.get(descriptor.id);
+    if (!known || known.action === "check") return;
+
+    this.detected.set(descriptor.id, { ...known, ready: false, action: "check", problem: "Safety check needed" });
+    this.deps.out.event(`${descriptor.displayName} ran something without asking and was stopped. It must pass the safety check again: ${runCommand} check ${descriptor.id}`);
+    void this.announce(this.halt).catch(() => {});
   }
 
           body() {
@@ -2376,10 +2929,10 @@ class Runner {
 
   // Once, at the start: each signed-out harness is offered its sign-in (or the command is printed); afterwards the readiness is checked again.
           async offerSignIn(stop             )                {
-    const waiting = this.signedOut;
-    if (waiting.length === 0 || !this.deps.onSignInNeeded) return;
+    const waiting = this.waiting;
+    if (waiting.length === 0 || !this.deps.onActionNeeded) return;
 
-    for (const descriptor of waiting) if (!stop.aborted) await this.deps.onSignInNeeded(descriptor);
+    for (const { descriptor, action } of waiting) if (!stop.aborted) await this.deps.onActionNeeded(descriptor, action);
     await this.refreshAndAnnounce();
   }
 
@@ -2469,7 +3022,7 @@ class Runner {
     if (after) await this.waitHeartbeating(run, after.done);
     if (this.revoked || this.workers.get(run.id) !== entry) return;
 
-    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), onSignedOut: (descriptor) => this.markSignedOut(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
+    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), onSignedOut: (descriptor) => this.markSignedOut(descriptor), onTripwire: (descriptor) => this.markNeedsCheck(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
     await entry.worker.execute();
   }
 
@@ -2586,229 +3139,6 @@ class SessionStore {
 return { SessionStore };
 })();
 
-const m_agent_secrets_ts = (() => {
-const { existsSync, readFileSync } = n_node_fs;
-const { join } = n_node_path;
-const { spawn } = n_node_child_process;
-const { ensurePrivate, writePrivateFile } = m_bridge_forwarding_ts;
-// Where the runner token lives: the OS keychain (macOS `security`, Windows Credential Manager, Linux `secret-tool`),
-// otherwise a file readable only by the person, as the MCP bridge does. A secret is never an argument of a command, where every other
-// process of the same computer can read it: each tool is given it on stdin, and the one that cannot take it that way is not used.
-
-                                                   
-                                 
-                                           
-                                                                          
-
-                                                                                 
-                                                                                            
-                                                                 
-                          
-                                                           
-                                                                                          
-                                             
-  
-                                                                                                                                                                                
-
-const service = "squid-agent";
-const label = "Squid agent runner token";
-
-const execFile       = (command, args, stdin) =>
-  new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    let stdout = "";
-    let stderr = "";
-
-    child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.stdin.on("error", () => {});
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
-    child.stdin.end(stdin ?? "");
-  });
-
-async function succeeds(exec      , command        , args          , stdin         )                      {
-  const result = await exec(command, args, stdin);
-  if (result.code !== 0) throw new Error(`${command} failed`);
-  return result;
-}
-
-// ── macOS ────────────────────────────────────────────────────────────
-
-const quoted = (value        ) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-
-// `security -i` reads its commands from stdin, so the token is never one of its arguments (as it would be with `add-generic-password -w <token>`).
-function macKeychain(exec      )           {
-  return {
-    save: async (account, token) => void (await succeeds(exec, "security", ["-i"], `add-generic-password -a ${quoted(account)} -s ${quoted(service)} -w ${quoted(token)} -U\n`)),
-    load: async (account) => {
-      const result = await exec("security", ["find-generic-password", "-a", account, "-s", service, "-w"]);
-      return result.code === 0 ? result.stdout.replace(/\r?\n$/, "") : undefined;
-    },
-    remove: async (account) => void (await exec("security", ["delete-generic-password", "-a", account, "-s", service]))
-  };
-}
-
-// ── Linux ────────────────────────────────────────────────────────────
-
-function linuxKeychain(exec      )           {
-  const attributes = (account        ) => ["service", service, "account", account];
-
-  return {
-    save: async (account, token) => void (await succeeds(exec, "secret-tool", ["store", `--label=${label}`, ...attributes(account)], token)),
-    load: async (account) => {
-      const result = await exec("secret-tool", ["lookup", ...attributes(account)]);
-      return result.code === 0 && result.stdout ? result.stdout.replace(/\r?\n$/, "") : undefined;
-    },
-    remove: async (account) => void (await exec("secret-tool", ["clear", ...attributes(account)]))
-  };
-}
-
-// ── Windows ──────────────────────────────────────────────────────────
-
-const credentialApi = `
-Add-Type -TypeDefinition @'
-using System; using System.Runtime.InteropServices; using System.Text;
-public static class SquidCredential {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  struct CREDENTIAL { public int Flags; public int Type; public string TargetName; public string Comment; public long LastWritten; public int CredentialBlobSize; public IntPtr CredentialBlob; public int Persist; public int AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName; }
-  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CredWrite(ref CREDENTIAL credential, int flags);
-  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
-  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CredDelete(string target, int type, int flags);
-  [DllImport("advapi32.dll")] static extern void CredFree(IntPtr buffer);
-  public static void Write(string target, string secret) {
-    byte[] blob = Encoding.Unicode.GetBytes(secret);
-    CREDENTIAL c = new CREDENTIAL(); c.Type = 1; c.TargetName = target; c.UserName = "squid-agent"; c.Persist = 2; c.CredentialBlobSize = blob.Length;
-    c.CredentialBlob = Marshal.AllocHGlobal(blob.Length); Marshal.Copy(blob, 0, c.CredentialBlob, blob.Length);
-    try { if (!CredWrite(ref c, 0)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); } finally { Marshal.FreeHGlobal(c.CredentialBlob); }
-  }
-  public static string Read(string target) {
-    IntPtr p; if (!CredRead(target, 1, 0, out p)) return null;
-    try { CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL)); return Encoding.Unicode.GetString(ManagedBlob(c)); } finally { CredFree(p); }
-  }
-  static byte[] ManagedBlob(CREDENTIAL c) { byte[] b = new byte[c.CredentialBlobSize]; Marshal.Copy(c.CredentialBlob, b, 0, b.Length); return b; }
-  public static void Delete(string target) { CredDelete(target, 1, 0); }
-}
-'@
-`;
-
-const psString = (value        ) => `'${value.replace(/'/g, "''")}'`;
-
-// The script is passed encoded and the token on stdin, so neither the token nor a readable script is on the command line.
-function powershell(exec      , body        , stdin         )                      {
-  const script = `$ErrorActionPreference = 'Stop'\n${credentialApi}\n${body}`;
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-
-  return exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], stdin);
-}
-
-function windowsKeychain(exec      )           {
-  const target = (account        ) => psString(`${service}:${account}`);
-
-  return {
-    save: async (account, token) => {
-      const result = await powershell(exec, `[SquidCredential]::Write(${target(account)}, [Console]::In.ReadLine())`, `${token}\n`);
-      if (result.code !== 0) throw new Error("Credential Manager failed");
-    },
-    load: async (account) => {
-      const result = await powershell(exec, `$v = [SquidCredential]::Read(${target(account)}); if ($v) { [Console]::Out.WriteLine($v) } else { exit 1 }`);
-      return result.code === 0 ? result.stdout.replace(/\r?\n$/, "") : undefined;
-    },
-    remove: async (account) => void (await powershell(exec, `[SquidCredential]::Delete(${target(account)})`))
-  };
-}
-
-// ── File ─────────────────────────────────────────────────────────────
-
-function fileStore(dataDir        ) {
-  const path = join(dataDir, "credentials.json");
-
-  const read = ()                         => {
-    if (!existsSync(path)) return {};
-
-    ensurePrivate(path);
-    return JSON.parse(readFileSync(path, "utf8"))                          ;
-  };
-
-  return {
-    save: (account        , token        ) => writePrivateFile(path, `${JSON.stringify({ ...read(), [account]: token }, null, 2)}\n`),
-    load: (account        ) => read()[account],
-    remove: (account        ) => {
-      const { [account]: removed, ...rest } = read();
-      if (removed !== undefined) writePrivateFile(path, `${JSON.stringify(rest, null, 2)}\n`);
-    }
-  };
-}
-
-// ── Store ────────────────────────────────────────────────────────────
-
-function keychainFor(platform                 , exec      )                       {
-  if (platform === "darwin") return macKeychain(exec);
-  if (platform === "win32") return windowsKeychain(exec);
-  if (platform === "linux") return linuxKeychain(exec);
-
-  return undefined;
-}
-
-// A keychain counts only if the token can be read back out of it.
-async function tryKeychain(keychain                      , account        , token        )                   {
-  if (!keychain) return false;
-
-  try {
-    await keychain.save(account, token);
-    return (await keychain.load(account)) === token;
-  } catch {
-    return false;
-  }
-}
-
-const fileNote = (platform                 ) => (platform === "win32" ? "No usable Credential Manager; the token is in a file in your user profile." : "No usable keychain; the token is in a file only you can read.");
-
-function createTokenStore(options                                                              )             {
-  const platform = options.platform ?? process.platform;
-  const keychain = keychainFor(platform, options.exec ?? execFile);
-  const file = fileStore(options.dataDir);
-
-  const fromKeychain = async (account        ) => {
-    try {
-      return await keychain?.load(account);
-    } catch {
-      return undefined;
-    }
-  };
-
-  return {
-    async save(account, token) {
-      if (await tryKeychain(keychain, account, token)) return { kind: "keychain" };
-
-      await keychain?.remove(account).catch(() => {});
-      file.save(account, token);
-      return { kind: "file", note: fileNote(platform) };
-    },
-
-    async load(account) {
-      const stored = await fromKeychain(account);
-      if (stored) return { token: stored, where: "keychain" };
-
-      const inFile = file.load(account);
-      return inFile ? { token: inFile, where: "file" } : undefined;
-    },
-
-    async remove(account) {
-      try {
-        await keychain?.remove(account);
-      } catch {
-        // No keychain tool: nothing there to remove.
-      }
-
-      file.remove(account);
-    }
-  };
-}
-
-return { execFile, createTokenStore };
-})();
-
 const m_agent_cli_ts = (() => {
 const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = n_node_fs;
 const { homedir, hostname: osHostname } = n_node_os;
@@ -2816,7 +3146,8 @@ const { join } = n_node_path;
 const { parseArgs } = n_node_util;
 const { UsageError, writePrivateFile } = m_bridge_forwarding_ts;
 const { SquidApi, ApiError, RunnerRevokedError, CertificateError, assertSafeTls, isLocalHost, parseServer,             } = m_agent_api_ts;
-const { detectHarness, signInSpec,                                 } = m_agent_catalogue_ts;
+const { adapterEntry } = m_agent_adapters_ts;
+const { detectHarness, signInSpec,                                                             } = m_agent_catalogue_ts;
 const { TokenChannel } = m_agent_channel_ts;
 const { Runner } = m_agent_runner_ts;
 const { HarnessSessions } = m_agent_session_ts;
@@ -2836,7 +3167,8 @@ const { harnessHomeOf, sweepWorkdirs, workRoot } = m_agent_workdir_ts;
                                       
                                                                        
                                                                                                                                           
-                                                                                            
+                                             
+                                                                                                                        
                                             
                                      
                                                
@@ -3042,13 +3374,24 @@ async function work(deps         , server        , token        , name        , 
 
   const api = new SquidApi({ server: server.base, token, version: deps.version });
   const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`) });
-  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onSignInNeeded: (descriptor) => offerSignIn(deps, descriptor), onRevoked: () => forgetConnection(deps, server.base) });
+  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action) => offerAction(deps, descriptor, action), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
 
   try {
     return (await runner.run(signal)) === "revoked" ? 1 : 0;
   } finally {
     rmSync(workRoot(deps.dataDir), { recursive: true, force: true });
   }
+}
+
+// ── readiness beyond the tool itself ─────────────────────────────────
+
+function prerequisiteFor(deps         , descriptor            )                                                  {
+  return descriptor.adapter && !adapterEntry(deps.dataDir, descriptor) ? { action: "install-adapter", problem: "Adapter not installed" } : undefined;
+}
+
+// Checking is not wired in yet: every harness counts as checked until the safety check exists.
+function checkedFor(_deps         , _descriptor            , _installed          )          {
+  return true;
 }
 
 // ── sign-in ──────────────────────────────────────────────────────────
@@ -3093,6 +3436,13 @@ async function signInCommand(args        , deps         )                  {
 }
 
 // At the start of `connect`: at a terminal the person is asked; otherwise they are told the command and the runner carries on.
+async function offerAction(deps         , descriptor            , action        )                {
+  if (action === "sign-in") return offerSignIn(deps, descriptor);
+
+  const need = action === "check" ? `${descriptor.displayName} needs a one-time safety check.` : `${descriptor.displayName} needs its adapter installed.`;
+  deps.out.say(`${need} Run: ${runCommand} check ${descriptor.id}`);
+}
+
 async function offerSignIn(deps         , descriptor            )                {
   const need = `${descriptor.displayName} needs to sign in once for Squid.`;
   if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: ${runCommand} sign-in ${descriptor.id}`);
@@ -3228,6 +3578,16 @@ const harnessSources            = [
     },
     "env": {
       "pass": []
+    },
+    "localTools": {
+      "unswitchable": "ACP gives no switch for Antigravity's local tools; a permission request for one is refused, and one that runs without asking trips the tripwire"
+    },
+    "tripwire": {
+      "allowReadsUnderHome": true
+    },
+    "checked": {
+      "status": "live",
+      "version": "1.5.32"
     }
   }
 ];
@@ -3290,7 +3650,7 @@ function withoutElicitation(reply       )        {
 
 // ── The runner's channel ─────────────────────────────────────────────
 
-                                                                
+                                                                                                    
 
 function connectChannel(address        , nonce        , state       , onClosed            )                {
   return new Promise((resolve, reject) => {
@@ -3304,7 +3664,11 @@ function connectChannel(address        , nonce        , state       , onClosed  
 
     lines.on("line", (line) => {
       const message = JSON.parse(line);
-      if (message.ok) return void ((welcomed = true), resolve());
+      if (message.ok) {
+        welcomed = true;
+        state.report = (tools) => void socket.write(`${JSON.stringify({ tools })}\n`);
+        return resolve();
+      }
 
       if ("credentials" in message) {
         state.current = message.credentials ?? null;
@@ -3333,6 +3697,10 @@ function hooksFor(origin        , state       , protocolVersion                 
     },
     // Squid never asks the person through the harness; if a server ever tries, the answer is "decline" and the harness never hears of it.
     intercept: (message) => {
+      // The tool names the server lists are told to the runner: only those can be recognised as Squid tools.
+      const listed = (message                                    ).result?.tools;
+      if (Array.isArray(listed)) state.report?.(listed.map((tool                    ) => tool?.name).filter((name)                 => typeof name === "string"));
+
       if (message.method !== "elicitation/create") return false;
 
       if (message.id !== undefined) void post({ jsonrpc: "2.0", id: message.id, result: { action: "decline" } }           ).catch(() => {});
