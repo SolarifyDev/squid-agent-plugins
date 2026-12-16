@@ -1,0 +1,12 @@
+{
+  "id": "antigravity",
+  "displayName": "Antigravity",
+  "detect": { "command": "agy", "versionArgs": ["--version"], "fallbackPaths": ["~/.gemini/bin/agy"] },
+  "acp": { "command": "agy", "args": ["acp"] },
+  "isolation": { "args": ["--cli_dir_name", "squid-agent"] },
+  "mcp": "stdio",
+  "systemPrompt": { "kind": "meta", "path": ["antigravity", "systemPrompt", "append"] },
+  "permissions": { "mcpTool": { "toolName": "call_mcp_tool", "serverField": "rawInput.ServerName", "toolField": "rawInput.ToolName" } },
+  "capabilities": { "loadSession": true, "cancel": true, "usage": true, "endsTurnOnRejection": true },
+  "env": { "pass": [] }
+}
