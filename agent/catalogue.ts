@@ -3,7 +3,7 @@
 // how to recognise a permission request for the run's own Squid tools, and what it supports.
 // Everything here comes from the local catalogue; nothing the server sends can add to it.
 
-import { statSync, accessSync, constants, mkdirSync, writeFileSync } from "node:fs";
+import { statSync, accessSync, constants, existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, isAbsolute, resolve } from "node:path";
 import { spawn } from "node:child_process";
@@ -224,7 +224,31 @@ export function launchSpec(descriptor: Descriptor, executable: string, harnessHo
 }
 
 // Writes the settings files a descriptor wants in the harness's own directory (to switch local tools off, for instance). Always inside it.
-export function writeHarnessFiles(descriptor: Descriptor, harnessHome: string, toolPath: string): void {
+export type HomeOptions = { realHome?: string; platform?: NodeJS.Platform };
+
+// On macOS a tool looks for its keychain under HOME; with HOME moved the default keychain cannot be found (a sign-in may warn or fall back to a plain file).
+// So ONE link is made: <private home>/Library/Keychains to the person's own Library/Keychains. Tools that keep their sign-in there then use their own entry
+// as they always do; we read nothing. Nothing else of the person's home is linked, and removing a harness home removes the link, never what it points at.
+function linkKeychains(harnessHome: string, options: HomeOptions): void {
+  if ((options.platform ?? process.platform) !== "darwin" || !options.realHome) return;
+
+  const target = join(options.realHome, "Library", "Keychains");
+  const link = join(harnessHome, "home", "Library", "Keychains");
+  if (!existsSync(target)) return;
+
+  try {
+    if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) return;
+    if (!lstatSync(link).isSymbolicLink()) return;
+    unlinkSync(link);
+  } catch {
+    // Nothing there yet.
+  }
+
+  mkdirSync(dirname(link), { recursive: true, mode: 0o700 });
+  symlinkSync(target, link, "dir");
+}
+
+export function writeHarnessFiles(descriptor: Descriptor, harnessHome: string, toolPath: string, home: HomeOptions = {}): void {
   const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", toolPath);
 
   for (const file of [...descriptor.isolation.files, ...descriptor.localTools.files]) {
@@ -235,7 +259,10 @@ export function writeHarnessFiles(descriptor: Descriptor, harnessHome: string, t
     writeFileSync(target, fill(file.content), { mode: 0o600 });
   }
 
-  if (descriptor.isolation.privateHome) for (const dir of Object.values(privateHomeEnv(harnessHome))) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!descriptor.isolation.privateHome) return;
+
+  for (const dir of Object.values(privateHomeEnv(harnessHome))) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  linkKeychains(harnessHome, home);
 }
 
 // The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none.

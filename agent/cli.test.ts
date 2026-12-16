@@ -1,10 +1,10 @@
 // The commands a person types: connect, status, disconnect. Against the fake Squid, with a fake keychain and a fake harness.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { parseCli, connectCommand, statusCommand, disconnectCommand, defaultDataDir, acquireLock, type CliDeps } from "./cli.ts";
-import { buildCatalogue, type Descriptor } from "./catalogue.ts";
+import { buildCatalogue, parseDescriptor, writeHarnessFiles, type Descriptor } from "./catalogue.ts";
 import { CheckStore } from "./checks.ts";
 import { recordingOut } from "./ui.ts";
 import { createTokenStore } from "./secrets.ts";
@@ -264,4 +264,21 @@ test("disconnect when nothing is connected is not an error", async (t) => {
   await disconnectCommand({ command: "disconnect" }, deps);
 
   assert.match(shown(out), /nothing to disconnect|not connected/i);
+});
+
+test("disconnect removes the keychain link of a harness's private home and leaves the person's own keychain untouched", { skip: process.platform === "win32" }, async (t) => {
+  const { deps, dataDir } = await setup(t);
+  const real = tempDir("sqa-realhome-");
+  mkdirSync(join(real, "Library", "Keychains"), { recursive: true });
+  writeFileSync(join(real, "Library", "Keychains", "login.keychain-db"), "kept");
+  const descriptor = parseDescriptor(fakeDescriptor("x", { isolation: { privateHome: true } }));
+  const home = join(dataDir, "harness", "fake");
+  writeHarnessFiles(descriptor, home, "/bin/tool", { realHome: real, platform: "darwin" });
+  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ server: "http://127.0.0.1:1", runnerId: "r", name: "n" }));
+  assert.equal(lstatSync(join(home, "home", "Library", "Keychains")).isSymbolicLink(), true);
+
+  await disconnectCommand({ command: "disconnect" }, deps);
+
+  assert.equal(existsSync(join(dataDir, "harness")), false);
+  assert.equal(readFileSync(join(real, "Library", "Keychains", "login.keychain-db"), "utf8"), "kept");
 });

@@ -199,3 +199,65 @@ test("a private home points HOME and every per-user folder into the harness's ow
 
   for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) assert.ok(spec.env[name].startsWith(join("/data/harness/x", "home")), name);
 });
+
+// ── The keychain with a private home (macOS) ─────────────────────────
+
+import { symlinkSync, lstatSync, readlinkSync, existsSync, mkdirSync as mkdir, writeFileSync as write, rmSync as rm } from "node:fs";
+
+function privateHomeRig() {
+  const real = mkdtempSync(join(tmpdir(), "sqa-real-"));
+  mkdir(join(real, "Library", "Keychains"), { recursive: true });
+  write(join(real, "Library", "Keychains", "login.keychain-db"), "the person's keychain");
+  const home = mkdtempSync(join(tmpdir(), "sqa-priv-"));
+  const d = parseDescriptor(variant((x) => (x.isolation = { privateHome: true })));
+  return { real, home, d };
+}
+
+test("macOS: the private home gets ONE link, Library/Keychains to the person's own, and nothing else of theirs", { skip: process.platform === "win32" }, () => {
+  const { real, home, d } = privateHomeRig();
+
+  writeHarnessFiles(d, home, "/bin/tool", { realHome: real, platform: "darwin" });
+
+  const link = join(home, "home", "Library", "Keychains");
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.equal(readlinkSync(link), join(real, "Library", "Keychains"));
+  assert.equal(readFileSync(join(link, "login.keychain-db"), "utf8"), "the person's keychain");
+  for (const entry of readdirSync(join(home, "home"), { recursive: true, withFileTypes: true })) if (entry.isSymbolicLink()) assert.equal(join(entry.parentPath, entry.name), link, "any other link");
+});
+
+test("the link is made again idempotently, and a real folder the tool made there is left alone", { skip: process.platform === "win32" }, () => {
+  const { real, home, d } = privateHomeRig();
+  writeHarnessFiles(d, home, "/bin/tool", { realHome: real, platform: "darwin" });
+  writeHarnessFiles(d, home, "/bin/tool", { realHome: real, platform: "darwin" });
+  assert.equal(readlinkSync(join(home, "home", "Library", "Keychains")), join(real, "Library", "Keychains"));
+
+  const other = privateHomeRig();
+  mkdir(join(other.home, "home", "Library", "Keychains"), { recursive: true });
+  write(join(other.home, "home", "Library", "Keychains", "own"), "x");
+  writeHarnessFiles(other.d, other.home, "/bin/tool", { realHome: other.real, platform: "darwin" });
+  assert.equal(lstatSync(join(other.home, "home", "Library", "Keychains")).isSymbolicLink(), false);
+});
+
+test("no link is made on other platforms, without a private home, or when the person has no keychain folder", () => {
+  const { real, home, d } = privateHomeRig();
+  writeHarnessFiles(d, home, "/bin/tool", { realHome: real, platform: "linux" });
+  assert.equal(existsSync(join(home, "home", "Library", "Keychains")), false);
+
+  const none = mkdtempSync(join(tmpdir(), "sqa-none-"));
+  writeHarnessFiles(d, mkdtempSync(join(tmpdir(), "sqa-p2-")), "/bin/tool", { realHome: none, platform: "darwin" });
+  assert.equal(existsSync(join(none, "Library")), false);
+
+  const home2 = mkdtempSync(join(tmpdir(), "sqa-p3-"));
+  writeHarnessFiles(parseDescriptor(variant((x) => (x.isolation = { args: ["--x"] }))), home2, "/bin/tool", { realHome: real, platform: "darwin" });
+  assert.equal(existsSync(join(home2, "home")), false);
+});
+
+test("removing a harness home removes the link and never follows it into the person's keychain", { skip: process.platform === "win32" }, () => {
+  const { real, home, d } = privateHomeRig();
+  writeHarnessFiles(d, home, "/bin/tool", { realHome: real, platform: "darwin" });
+
+  rm(home, { recursive: true, force: true });
+
+  assert.equal(existsSync(home), false);
+  assert.equal(readFileSync(join(real, "Library", "Keychains", "login.keychain-db"), "utf8"), "the person's keychain");
+});

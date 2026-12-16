@@ -2,6 +2,7 @@
 // allow list plus the descriptor's own, the settings files the descriptor wants in the harness's own directory, and an adapter started by path.
 // One place for the session pool, the readiness probe and the safety check, so all three start the harness the same way.
 
+import { homedir } from "node:os";
 import { adapterEntry } from "./adapters.ts";
 import { launchSpec, writeHarnessFiles, type Descriptor } from "./catalogue.ts";
 import { harnessEnvironment } from "./env.ts";
@@ -15,7 +16,7 @@ export function buildLaunch(options: LaunchOptions): Launch {
   const home = harnessHomeOf(options.dataDir, descriptor.id);
   const spec = launchSpec(descriptor, executable, home);
   const env = { ...harnessEnvironment(options.env, descriptor.envPass), ...spec.env };
-  writeHarnessFiles(descriptor, home, executable);
+  writeHarnessFiles(descriptor, home, executable, { realHome: options.env.HOME ?? homedir() });
 
   if (!descriptor.adapter) return { command: spec.command, args: spec.args, env, cwd: options.cwd, killGraceMs: options.killGraceMs };
 
