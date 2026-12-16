@@ -5,7 +5,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 
-export type Launch = { command: string; args: string[]; env: Record<string, string>; cwd: string };
+export type Launch = { command: string; args: string[]; env: Record<string, string>; cwd: string; killGraceMs?: number };
 export type AcpHandlers = {
   onNotification: (method: string, params: any) => void;
   // Returns the result of a request the harness made of the client, or throws an AcpError to answer with an error.
@@ -35,17 +35,24 @@ export class AcpClient {
   private nextId = 0;
   private gone: AcpExitError | undefined;
   private stderr = "";
+  private stderrTotal = 0;
+  private readonly killGraceMs: number;
 
   constructor(launch: Launch, handlers: AcpHandlers) {
     this.handlers = handlers;
-    this.child = spawn(launch.command, launch.args, { cwd: launch.cwd, env: launch.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    this.killGraceMs = launch.killGraceMs ?? 3000;
+    // Its own process group (POSIX), so stopping the harness stops what it started too: its MCP servers, shells, helpers.
+    this.child = spawn(launch.command, launch.args, { cwd: launch.cwd, env: launch.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
     this.exited = new Promise((resolve) => {
       this.child.on("error", (error) => this.end(new AcpExitError(`could not start ${launch.command}: ${(error as Error).message}`), resolve, null, null));
       this.child.on("close", (code, signal) => this.end(new AcpExitError(`the harness exited (${code ?? signal})`), resolve, code, signal));
     });
 
     createInterface({ input: this.child.stdout!, crlfDelay: Infinity }).on("line", (line) => this.onLine(line));
-    this.child.stderr!.on("data", (chunk) => (this.stderr = (this.stderr + chunk).slice(-stderrKeep)));
+    this.child.stderr!.on("data", (chunk) => {
+      this.stderrTotal += String(chunk).length;
+      this.stderr = (this.stderr + chunk).slice(-stderrKeep);
+    });
     this.child.stdin!.on("error", () => {});
   }
 
@@ -57,9 +64,15 @@ export class AcpClient {
     return !this.gone;
   }
 
-  // The end of what the harness wrote to stderr; only for choosing an error kind, never shown.
-  get stderrTail(): string {
-    return this.stderr;
+  // How much the harness has written to stderr so far; a later stderrSince(mark) is only what came after.
+  get stderrMark(): number {
+    return this.stderrTotal;
+  }
+
+  // The end of what the harness wrote to stderr after the mark; only for choosing an error kind, never shown.
+  stderrSince(mark: number): string {
+    const fresh = Math.max(0, this.stderrTotal - mark);
+    return fresh === 0 ? "" : this.stderr.slice(-fresh);
   }
 
   request(method: string, params: unknown): Promise<any> {
@@ -76,8 +89,18 @@ export class AcpClient {
     if (!this.gone) this.write({ jsonrpc: "2.0", method, params });
   }
 
+  // Asks the harness and everything it started to stop, and forces them to after the grace period.
   kill(): void {
-    this.child.kill();
+    if (this.gone) return;
+
+    signalTree(this.child, "SIGTERM");
+    const timer = setTimeout(() => signalTree(this.child, "SIGKILL"), this.killGraceMs);
+    timer.unref?.();
+    void this.exited.then(() => {
+      clearTimeout(timer);
+      // The harness is gone, but something it started may have outlived it.
+      signalTree(this.child, "SIGKILL");
+    });
   }
 
   private write(message: unknown): void {
@@ -123,5 +146,17 @@ export class AcpClient {
       const code = error instanceof AcpError ? error.code : methodNotFound;
       if (!this.gone) this.write({ jsonrpc: "2.0", id: message.id, error: { code, message: error instanceof AcpError ? error.message : "not supported" } });
     }
+  }
+}
+
+// The harness's whole process tree: the group on macOS and Linux, taskkill /T on Windows. Errors mean it is already gone.
+function signalTree(child: ChildProcess, signal: "SIGTERM" | "SIGKILL"): void {
+  if (child.pid === undefined) return;
+
+  try {
+    if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", ...(signal === "SIGKILL" ? ["/F"] : [])], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+    else process.kill(-child.pid, signal);
+  } catch {
+    // Already gone.
   }
 }

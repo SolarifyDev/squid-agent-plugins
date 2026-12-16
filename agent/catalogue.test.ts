@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, dirname, parse } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseDescriptor, buildCatalogue, launchSpec, detectHarness, resolveExecutable, systemPromptParams, type Descriptor } from "./catalogue.ts";
+import { parseDescriptor, buildCatalogue, launchSpec, signInHint, detectHarness, resolveExecutable, systemPromptParams, type Descriptor } from "./catalogue.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const harnessDir = join(here, "..", "harnesses");
@@ -23,11 +23,40 @@ test("every shipped descriptor parses", () => {
 });
 
 // Rule 1: the harness starts with its own settings, never the person's, and never with a skip-permissions flag.
-test("Antigravity is isolated with its own settings directory", () => {
-  const spec = launchSpec(parseDescriptor(antigravity), "/bin/agy");
+test("Antigravity starts with its own Gemini directory and none of the person's customizations", () => {
+  const spec = launchSpec(parseDescriptor(antigravity), "/bin/agy", "/data/harness/antigravity");
 
   assert.equal(spec.command, "/bin/agy");
-  assert.deepEqual(spec.args, ["acp", "--cli_dir_name", "squid-agent"]);
+  assert.deepEqual(spec.args, ["acp", "--gemini-dir", "/data/harness/antigravity", "--include-default-customizations=false"]);
+});
+
+test("the shipped Antigravity descriptor no longer relies on --cli_dir_name, which leaves the person's MCP servers, plugins, hooks and skills loaded", () => {
+  assert.doesNotMatch(JSON.stringify(antigravity.isolation), /cli_dir_name/);
+  assert.match(JSON.stringify(antigravity.isolation), /--gemini-dir/);
+  assert.match(JSON.stringify(antigravity.isolation), /include-default-customizations=false/);
+});
+
+test("{harnessHome} is the only placeholder a descriptor may use, in isolation args, isolation env and sign-in args", () => {
+  for (const change of [(d: any) => d.isolation.args.push("{home}"), (d: any) => (d.isolation.env = { X: "{workdir}" }), (d: any) => d.signIn.args.push("{token}"), (d: any) => d.isolation.args.push("{")]) {
+    if (change.toString().includes('"{"')) assert.doesNotThrow(() => parseDescriptor(variant(change)));
+    else assert.throws(() => parseDescriptor(variant(change)), /placeholder/i);
+  }
+});
+
+test("the placeholder is replaced in arguments and in environment values", () => {
+  const d = parseDescriptor(variant((x) => (x.isolation.env = { CONFIG: "{harnessHome}/cfg" })));
+  const spec = launchSpec(d, "/bin/agy", "/h");
+
+  assert.equal(spec.env.CONFIG, "/h/cfg");
+  assert.ok(spec.args.includes("/h"));
+});
+
+test("the sign-in hint is the exact command for the harness's own directory", () => {
+  const d = parseDescriptor(antigravity);
+
+  assert.equal(signInHint(d, "/data/harness/antigravity"), "agy acp --login --gemini-dir /data/harness/antigravity");
+  assert.equal(signInHint(d, "/Users/me/Library/Application Support/squid-agent/harness/antigravity"), 'agy acp --login --gemini-dir "/Users/me/Library/Application Support/squid-agent/harness/antigravity"');
+  assert.equal(signInHint(parseDescriptor(variant((x) => delete x.signIn)), "/h"), undefined);
 });
 
 test("a descriptor without isolation is refused", () => {

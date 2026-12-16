@@ -243,12 +243,15 @@ test("disconnect deletes the token, the settings, the remembered sessions and th
   await first.stop();
   mkdirSync(join(dataDir, "work", "x"), { recursive: true });
   writeFileSync(join(dataDir, "sessions.json"), "{}");
+  mkdirSync(join(dataDir, "harness", "fake"), { recursive: true });
+  writeFileSync(join(dataDir, "harness", "fake", "state"), "x");
 
   await disconnectCommand({ command: "disconnect" }, deps);
 
   assert.equal(existsSync(join(dataDir, "config.json")), false);
   assert.equal(existsSync(join(dataDir, "sessions.json")), false);
   assert.equal(existsSync(join(dataDir, "work")), false);
+  assert.equal(existsSync(join(dataDir, "harness")), false, "the harness's own settings directory is removed");
   assert.equal(await deps.tokenStore.load(squid.url), undefined);
   assert.match(shown(out), /remove this computer in Squid|delete this computer in Squid/i);
 });

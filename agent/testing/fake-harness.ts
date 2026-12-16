@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 type Step = Record<string, any>;
 type Turn = { when?: string; once?: boolean; steps: Step[] };
-type Script = { log: string; store: string; loadSession?: boolean; authError?: boolean; failNew?: { code: number; message: string }; turns: Turn[] };
+type Script = { log: string; store: string; loadSession?: boolean; hang?: string; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: Turn[] };
 
 const argv = process.argv.slice(2);
 const script: Script = JSON.parse(readFileSync(argv[argv.indexOf("--script") + 1], "utf8"));
@@ -41,7 +41,10 @@ function loadStore(): Record<string, any> {
   return existsSync(storePath()) ? JSON.parse(readFileSync(storePath(), "utf8")) : {};
 }
 
-log({ event: "start", argv, env: process.env, cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()) });
+if (script.ignoreTerm) process.on("SIGTERM", () => {});
+if (script.stray) log({ event: "stray-start", pid: spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).pid });
+if (script.stderrAtStart) process.stderr.write(`${script.stderrAtStart}\n`);
+log({ event: "start", pid: process.pid, argv, env: process.env, cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()) });
 
 // ── Requests the harness makes of the client ─────────────────────────
 
@@ -70,7 +73,7 @@ function startMcp(config: any): void {
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   child.stderr.on("data", (chunk) => log({ event: "mcp-stderr", text: String(chunk).slice(0, 500) }));
   mcp = { child, send: (m) => child.stdin.write(`${JSON.stringify(m)}\n`), next: async () => JSON.parse((await lines.next()).value) };
-  log({ event: "mcp-start", command: config.command, args: config.args, env: config.env });
+  log({ event: "mcp-start", pid: child.pid, command: config.command, args: config.args, env: config.env });
 }
 
 async function mcpRequest(id: number, method: string, params: unknown): Promise<any> {
@@ -93,7 +96,7 @@ async function callSquidTool(step: Step): Promise<any> {
 
 async function mcpStep(sessionId: string, step: Step, config: any): Promise<boolean> {
   const id = step.id ?? `call_${Math.random().toString(36).slice(2)}`;
-  const toolCall = { toolCallId: id, name: "call_mcp_tool", title: `MCP Tool ${step.tool}`, rawInput: { ServerName: "squid", ToolName: step.tool, Arguments: step.arguments ?? {} } };
+  const toolCall = { toolCallId: id, name: "call_mcp_tool", title: `MCP Tool ${step.tool}`, rawInput: { ServerName: config.name, ToolName: step.tool, Arguments: step.arguments ?? {} } };
   const { allowed } = await requestPermission(sessionId, toolCall);
 
   if (allowed) {
@@ -127,9 +130,11 @@ async function runStep(sessionId: string, step: Step, end: TurnEnd, session: { m
   } else if (step.mcp) {
     const allowed = await mcpStep(sessionId, step.mcp, sessions.get(sessionId)!.mcp[0]);
     if (!allowed && step.mcp.onReject === "end") return false;
-  } else if (step.crash !== undefined) process.exit(step.crash);
+  } else if (step.stderr !== undefined) process.stderr.write(`${step.stderr}\n`);
+  else if (step.crash !== undefined) process.exit(step.crash);
   else if (step.waitForCancel) {
     if (!cancelled) await new Promise<void>((resolve) => (cancelWaiter = resolve));
+    if (step.afterCancelWait) await sleep(step.afterCancelWait);
     end.stopReason = "cancelled";
     return false;
   } else if (step.stop) end.stopReason = step.stop;
@@ -194,6 +199,7 @@ function load(id: unknown, params: any): void {
 }
 
 function handle(message: any): void {
+  if (script.hang && message.method === script.hang) return;
   if (message.id !== undefined && !message.method) return void pending.get(message.id)?.(message);
 
   if (message.method === "initialize") {

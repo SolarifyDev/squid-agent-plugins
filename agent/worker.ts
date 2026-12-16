@@ -7,7 +7,7 @@ import { classifyFailure, stopReasonOutcome, type ErrorKind, type Failure, type 
 import { TextBatcher } from "./batcher.ts";
 import { assertGuid } from "./workdir.ts";
 import { shortId, type Out } from "./ui.ts";
-import type { Catalogue, Descriptor, Detected } from "./catalogue.ts";
+import { signInHint, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
 import type { HarnessSessions, LiveSession, TurnResult } from "./session.ts";
 
 export type Settings = { pollSeconds: number; heartbeatMs: number; maxRuns: number; presenceMs: number; batchMs: number; batchChars: number; cancelGraceMs: number; wakeCheckMs: number; wakeGapMs: number; backoffScale: number };
@@ -97,6 +97,9 @@ export class RunWorker {
   private status: "Running" | "Cancelling" | "Lost" = "Running";
   private cancelReason = "Squid asked to stop";
   private live: LiveSession | undefined;
+  private released = false;
+  private plan: Plan | undefined;
+  private readonly opening = new AbortController();
   private heartbeatTimer: NodeJS.Timeout | undefined;
   private killTimer: NodeJS.Timeout | undefined;
   private beating = false;
@@ -116,7 +119,7 @@ export class RunWorker {
     if (this.deps.halt.aborted) this.onHalt();
 
     try {
-      const plan = await this.validate();
+      const plan = (this.plan = await this.validate());
       this.deps.out.event(`Question received (${this.label}). Answering with ${plan.descriptor.displayName}${plan.detected.version ? ` ${plan.detected.version}` : ""}.`);
       this.startHeartbeat();
       await this.finish(await this.answer(plan), plan);
@@ -129,6 +132,12 @@ export class RunWorker {
 
   // The runner was revoked: stop the harness and send nothing more for this run.
   revoke(): void {
+    this.revoked = true;
+    this.markLost();
+  }
+
+  // A newer attempt of this run now holds it: this one stops quietly and sends nothing more.
+  supersede(): void {
     this.revoked = true;
     this.markLost();
   }
@@ -174,7 +183,7 @@ export class RunWorker {
 
   private async answer(plan: Plan): Promise<Verdict | undefined> {
     const { run, deps } = this;
-    const opened = await deps.sessions.open({ conversationId: run.conversationId, descriptor: plan.descriptor, executable: plan.executable, systemPrompt: run.systemPrompt, credentials: { runToken: run.runToken, mcpUrl: run.mcpUrl, spaceId: run.space?.id ?? 0 } });
+    const opened = await deps.sessions.open({ conversationId: run.conversationId, descriptor: plan.descriptor, executable: plan.executable, systemPrompt: run.systemPrompt, credentials: { runToken: run.runToken, mcpUrl: run.mcpUrl, spaceId: run.space?.id ?? 0 } }, this.opening.signal);
     this.live = opened.live;
 
     if (this.status !== "Running") return { outcome: "cancelled", error: null, usage: null };
@@ -189,10 +198,26 @@ export class RunWorker {
   private verdict(result: { turn?: TurnResult; error?: unknown }, live: LiveSession): Verdict {
     if (this.tooLong) return { outcome: "failed", error: { kind: "HarnessFailed", message: "The answer is longer than Squid accepts" }, usage: null };
     if (this.status === "Cancelling") return { outcome: "cancelled", error: null, usage: result.turn?.usage ?? null };
-    if (result.error) return { outcome: "failed", error: classifyFailure(result.error, live.stderrTail), usage: null };
+    if (result.error) return { outcome: "failed", error: this.withHint(classifyFailure(result.error, live.stderrTail)), usage: null };
 
     const turn = result.turn as TurnResult;
     return { ...stopReasonOutcome(turn.stopReason), usage: turn.usage };
+  }
+
+  // A harness that looks signed out in its private directory is told how to sign in there (it may be signed in elsewhere, for the person's own use).
+  private withHint(failure: Failure): Failure {
+    const command = this.plan && failure.kind === "HarnessNotSignedIn" ? signInHint(this.plan.descriptor, this.deps.sessions.harnessHome(this.plan.descriptor)) : undefined;
+    return command ? { kind: failure.kind, message: `${failure.message}. Sign in for the runner's own settings with: ${command}`.slice(0, 480) } : failure;
+  }
+
+  // The session goes back to the pool exactly once; after that this worker never touches it again, so a late answer cannot cancel the conversation's next run.
+  private releaseSession(): void {
+    const live = this.live;
+    if (!live || this.released) return;
+
+    this.released = true;
+    this.live = undefined;
+    this.deps.sessions.release(live);
   }
 
   private async drain(): Promise<void> {
@@ -240,6 +265,7 @@ export class RunWorker {
 
     this.status = "Lost";
     this.lost.abort();
+    this.opening.abort();
     this.live?.cancel();
     this.armKill();
     return new AbortedError();
@@ -250,6 +276,7 @@ export class RunWorker {
 
     this.status = "Cancelling";
     this.cancelReason = reason;
+    this.opening.abort();
     this.live?.cancel();
     this.armKill();
   }
@@ -260,6 +287,7 @@ export class RunWorker {
   }
 
   private observe(state: RunState | undefined): void {
+    if (this.released) return;
     if (state?.status === "Lost") this.markLost();
     else if (state?.status === "Cancelling") this.requestCancel("Squid asked to stop");
   }
@@ -289,7 +317,7 @@ export class RunWorker {
     if (!verdict || this.status === "Lost") return this.reportLost();
 
     const body: FinishBody = { attempt: this.run.attempt, outcome: verdict.outcome, error: verdict.error, usage: verdict.usage, harnessVersion: plan.detected.version, model: this.live?.model ?? null };
-    this.live && this.deps.sessions.release(this.live);
+    this.releaseSession();
 
     const answer = await this.sendFinish(body);
     if (answer) this.report(answer.status, verdict);
@@ -329,12 +357,12 @@ export class RunWorker {
   private async fail(error: unknown): Promise<void> {
     if (this.status === "Lost") return this.reportLost();
 
-    const failure: Failure = error instanceof RunRejected ? { kind: error.kind, message: error.message } : classifyFailure(error, this.live?.stderrTail ?? "");
+    const failure: Failure = error instanceof RunRejected ? { kind: error.kind, message: error.message } : this.withHint(classifyFailure(error, (error as { stderrTail?: string }).stderrTail ?? this.live?.stderrTail ?? ""));
     await this.drain().catch(() => {});
 
     const verdict: Verdict = this.status === "Cancelling" ? { outcome: "cancelled", error: null, usage: null } : { outcome: "failed", error: failure, usage: null };
     const body: FinishBody = { attempt: this.run.attempt, outcome: verdict.outcome, error: verdict.error, usage: null, harnessVersion: null, model: this.live?.model ?? null };
-    if (this.live) this.deps.sessions.release(this.live);
+    this.releaseSession();
 
     const answer = await this.sendFinish(body);
     if (answer) this.report(answer.status, verdict);
@@ -345,6 +373,6 @@ export class RunWorker {
     clearTimeout(this.killTimer);
     this.batcher.stop();
     this.deps.halt.removeEventListener("abort", this.onHalt);
-    if (this.status === "Lost" && this.live) this.deps.sessions.release(this.live);
+    if (this.status === "Lost") this.releaseSession();
   }
 }

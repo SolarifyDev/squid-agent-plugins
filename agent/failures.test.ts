@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classifyFailure, stopReasonOutcome } from "./failures.ts";
 import { AcpError, AcpExitError } from "./acp.ts";
+import { StartTimeoutError } from "./session.ts";
 
 const kind = (error: unknown, stderr = "") => classifyFailure(error, stderr).kind;
 
@@ -35,6 +36,18 @@ test("anything else is a plain failure", () => {
 
 test("the harness's stderr helps choose the kind when its error says nothing", () => {
   assert.equal(kind(new AcpExitError("the harness exited (1)"), "Error: not logged in. Run `agy login`"), "HarnessNotSignedIn");
+});
+
+// agy logs "You are not logged into Antigravity" during a perfectly good start.
+test("the harness's stderr is only a hint for a bare exit, never an override of an error with its own message", () => {
+  assert.equal(kind(new AcpError(-32603, "tool exploded"), "You are not logged into Antigravity"), "HarnessFailed");
+  assert.equal(kind(new AcpError(-32603, "RESOURCE_EXHAUSTED"), "not logged in"), "HarnessLimitReached");
+  assert.equal(kind(new AcpExitError("the harness exited (1)"), "Error: not logged in"), "HarnessNotSignedIn");
+});
+
+test("a harness that did not start in time is unavailable", () => {
+  assert.equal(kind(new StartTimeoutError()), "HarnessUnavailable");
+  assert.match(classifyFailure(new StartTimeoutError()).message, /60 seconds/);
 });
 
 test("a message is short, one line, and never carries a long or secret-looking token", () => {

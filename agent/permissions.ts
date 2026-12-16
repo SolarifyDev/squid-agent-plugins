@@ -3,10 +3,15 @@
 // (never by the word "squid" in a title), and only once per tool call id: Squid's "ask the person" arrives as a second request
 // for the same call, and allowing it would press "yes" for the person. Everything else, including every shape this code does not know, is rejected.
 
+import { randomBytes } from "node:crypto";
 import type { McpToolShape } from "./catalogue.ts";
 
-// The name the run's stdio proxy is registered under in session/new, and the only server name a permission request may carry.
-export const squidServerName = "squid";
+// The name one live session registers its stdio proxy under in session/new, and the only server name its permission requests may carry.
+// Never a name a person would choose by hand (the README suggests "squid" for their own server), and different for every session,
+// so a harness that cannot isolate itself fully and still loads the person's own MCP servers cannot get them trusted.
+export function newServerName(): string {
+  return `squid-run-${randomBytes(4).toString("hex")}`;
+}
 
 export type PermissionOption = { optionId: string; kind: string };
 export type PermissionContext = { shape: McpToolShape; serverName: string; seen: Set<string> };

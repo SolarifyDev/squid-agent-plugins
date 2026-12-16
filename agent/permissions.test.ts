@@ -2,19 +2,20 @@
 // and only once per tool call id. Everything else (files, shell, browser, web, other MCP servers, unknown shapes) is rejected.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decidePermission, squidServerName, type PermissionContext } from "./permissions.ts";
+import { decidePermission, newServerName, type PermissionContext } from "./permissions.ts";
 
 const shape = { toolName: "call_mcp_tool", serverField: "rawInput.ServerName", toolField: "rawInput.ToolName" };
+const name = "squid-run-1a2b3c4d";
 const options = [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
 
 function context(): PermissionContext {
-  return { shape, serverName: squidServerName, seen: new Set() };
+  return { shape, serverName: name, seen: new Set() };
 }
 
 function mcpCall(over: Record<string, unknown> = {}, raw: Record<string, unknown> = {}, id = "call_1"): any {
   return {
     sessionId: "s", options,
-    toolCall: { toolCallId: id, name: "call_mcp_tool", kind: "execute", title: "MCP Tool squid_get_context", rawInput: { ServerName: "squid", ToolName: "squid_get_context", Arguments: {}, ...raw }, ...over }
+    toolCall: { toolCallId: id, name: "call_mcp_tool", kind: "execute", title: "MCP Tool squid_get_context", rawInput: { ServerName: name, ToolName: "squid_get_context", Arguments: {}, ...raw }, ...over }
   };
 }
 
@@ -24,8 +25,16 @@ test("a tool of the run's own Squid server is allowed once", () => {
   assert.deepEqual({ allow: decision.allow, optionId: decision.optionId }, { allow: true, optionId: "allow" });
 });
 
-test("the server name is the constant the proxy is registered under", () => {
-  assert.equal(squidServerName, "squid");
+// Our README tells people to name their own Squid MCP server "squid", so that name can never be the one the rule trusts.
+test("a session's server name is made to be unique and is not a name anyone configures by hand", () => {
+  const names = new Set(Array.from({ length: 50 }, () => newServerName()));
+
+  assert.equal(names.size, 50);
+  for (const each of names) assert.match(each, /^squid-run-[0-9a-f]{8}$/);
+});
+
+test("a person's own server called squid, or another session's server, is not trusted", () => {
+  for (const other of ["squid", "squid-run-ffffffff", "squid-run-1a2b3c4e"]) assert.equal(decidePermission(mcpCall({}, { ServerName: other }), context()).allow, false, other);
 });
 
 const others: [string, any][] = [

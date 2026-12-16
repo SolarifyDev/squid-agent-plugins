@@ -17,6 +17,7 @@ export type Descriptor = {
   detect: { command: string; versionArgs: string[]; versionPattern: RegExp; fallbackPaths: string[] };
   acp: { command: string; args: string[] };
   isolation: { args: string[]; env: Record<string, string> };
+  signIn: { args: string[] } | undefined;
   systemPrompt: { kind: "meta"; path: string[] } | { kind: "firstPrompt" };
   permissions: { mcpTool: McpToolShape };
   capabilities: { loadSession: boolean; cancel: boolean; usage: boolean; endsTurnOnRejection: boolean };
@@ -57,6 +58,15 @@ function noPermissionSkipping(id: unknown, args: string[], field: string): void 
   if (bad) fail(id, `"${field}" carries ${bad}, a flag that skips permission requests`);
 }
 
+// The one value the runner fills in is the harness's own settings directory; a descriptor cannot ask for anything else.
+const placeholderPattern = /\{([^{}]*)\}/g;
+
+function onlyKnownPlaceholders(id: unknown, values: string[]): void {
+  for (const value of values)
+    for (const match of value.matchAll(placeholderPattern))
+      if (match[1] !== "harnessHome") fail(id, `unknown placeholder {${match[1]}}; only {harnessHome} is known`);
+}
+
 function parseSystemPrompt(id: unknown, value: unknown): Descriptor["systemPrompt"] {
   const prompt = object(id, value, "systemPrompt");
   if (prompt.kind === "firstPrompt") return { kind: "firstPrompt" };
@@ -85,6 +95,8 @@ export function parseDescriptor(source: unknown): Descriptor {
   if (isolationArgs.length === 0 && Object.keys(isolationEnv).length === 0) fail(id, `"isolation" must give the harness its own settings (args or env)`);
   noPermissionSkipping(id, acpArgs, "acp.args");
   noPermissionSkipping(id, isolationArgs, "isolation.args");
+  const signIn = raw.signIn === undefined ? undefined : { args: strings(id, object(id, raw.signIn, "signIn").args, "signIn.args") };
+  onlyKnownPlaceholders(id, [...isolationArgs, ...Object.values(isolationEnv), ...(signIn?.args ?? [])]);
 
   return {
     id,
@@ -97,6 +109,7 @@ export function parseDescriptor(source: unknown): Descriptor {
     },
     acp: { command: text(id, acp.command, "acp.command"), args: acpArgs },
     isolation: { args: isolationArgs, env: isolationEnv },
+    signIn,
     systemPrompt: parseSystemPrompt(id, raw.systemPrompt),
     permissions: { mcpTool: { toolName: text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") } },
     capabilities: { loadSession: capabilities.loadSession === true, cancel: capabilities.cancel === true, usage: capabilities.usage === true, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
@@ -118,8 +131,18 @@ export function buildCatalogue(sources: unknown[]): Catalogue {
 // ── Starting ─────────────────────────────────────────────────────────
 
 // The command and arguments to start a harness's ACP server: its own arguments, then the ones that isolate it from the person's settings.
-export function launchSpec(descriptor: Descriptor, executable: string): { command: string; args: string[]; env: Record<string, string> } {
-  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args], env: { ...descriptor.isolation.env } };
+export function launchSpec(descriptor: Descriptor, executable: string, harnessHome: string): { command: string; args: string[]; env: Record<string, string> } {
+  const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome);
+
+  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args].map(fill), env: Object.fromEntries(Object.entries(descriptor.isolation.env).map(([name, value]) => [name, fill(value)])) };
+}
+
+// The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.
+export function signInHint(descriptor: Descriptor, harnessHome: string): string | undefined {
+  if (!descriptor.signIn) return undefined;
+
+  const quote = (text: string) => (/\s/.test(text) ? `"${text}"` : text);
+  return [descriptor.detect.command, ...descriptor.signIn.args.map((arg) => quote(arg.replaceAll("{harnessHome}", harnessHome)))].join(" ");
 }
 
 // Where the descriptor puts the system prompt in session/new; a harness with no such slot gets it in front of the first prompt instead.

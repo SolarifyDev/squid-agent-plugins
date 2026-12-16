@@ -23,8 +23,17 @@ export const harnessSources: unknown[] = [
     },
     "isolation": {
       "args": [
-        "--cli_dir_name",
-        "squid-agent"
+        "--gemini-dir",
+        "{harnessHome}",
+        "--include-default-customizations=false"
+      ]
+    },
+    "signIn": {
+      "args": [
+        "acp",
+        "--login",
+        "--gemini-dir",
+        "{harnessHome}"
       ]
     },
     "mcp": "stdio",

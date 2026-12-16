@@ -25,6 +25,9 @@ export type RunnerDeps = {
 
 export type RunnerResult = "stopped" | "revoked";
 
+// A run being worked on: its attempt, the worker (not there yet while a newer attempt waits for an older one), and when it is over.
+type Entry = { attempt: number; worker: RunWorker | undefined; done: Promise<void> };
+
 // ── Sleep ────────────────────────────────────────────────────────────
 
 // A timer that fires much later than it should means the computer was asleep (or frozen); `onWake` runs then.
@@ -55,7 +58,7 @@ export class Runner {
   private readonly deps: RunnerDeps;
   private readonly settings: Settings;
   private readonly link: Connectivity;
-  private readonly workers = new Map<string, { worker: RunWorker; done: Promise<void> }>();
+  private readonly workers = new Map<string, Entry>();
   private readonly abandon = new AbortController();
   private halt!: AbortSignal;
   private wake = new AbortController();
@@ -157,7 +160,7 @@ export class Runner {
     this.deps.out.event("This computer woke up; checking in with Squid again.");
     this.wake.abort();
     this.wake = new AbortController();
-    for (const { worker } of this.workers.values()) worker.pulse();
+    for (const { worker } of this.workers.values()) worker?.pulse();
     void this.refreshHarnesses().then(() => this.announce(this.halt)).catch(() => {});
   }
 
@@ -197,11 +200,37 @@ export class Runner {
   }
 
   private start(run: Awaited<ReturnType<SquidApi["work"]>> & object): void {
-    if (this.workers.has(run.id)) return;
+    const current = this.workers.get(run.id);
+    if (!current) return this.launch(run, undefined);
+    if (run.attempt <= current.attempt) return;
 
-    const worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
-    const done = worker.execute().catch((error) => this.deps.out.error(`A run failed unexpectedly: ${(error as Error).message}`)).finally(() => this.workers.delete(run.id));
-    this.workers.set(run.id, { worker, done });
+    // The server gave the run to a newer attempt (a lease lapsed, perhaps in sleep) while the old worker is still stopping:
+    // the old one is told to stop, and the newer one runs when it has, heartbeating meanwhile so the lease does not lapse again.
+    current.worker?.supersede();
+    this.launch(run, current);
+  }
+
+  private launch(run: Awaited<ReturnType<SquidApi["work"]>> & object, after: Entry | undefined): void {
+    const entry: Entry = { attempt: run.attempt, worker: undefined, done: Promise.resolve() };
+    this.workers.set(run.id, entry);
+    entry.done = this.work(run, entry, after).catch((error) => this.deps.out.error(`A run failed unexpectedly: ${(error as Error).message}`)).finally(() => this.workers.get(run.id) === entry && this.workers.delete(run.id));
+  }
+
+  private async work(run: Awaited<ReturnType<SquidApi["work"]>> & object, entry: Entry, after: Entry | undefined): Promise<void> {
+    if (after) await this.waitHeartbeating(run, after.done);
+    if (this.revoked || this.workers.get(run.id) !== entry) return;
+
+    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
+    await entry.worker.execute();
+  }
+
+  private async waitHeartbeating(run: Awaited<ReturnType<SquidApi["work"]>> & object, previous: Promise<void>): Promise<void> {
+    const beat = setInterval(() => void this.deps.api.heartbeat(run.id, run.attempt, this.abandon.signal).catch(() => {}), this.settings.heartbeatMs);
+    try {
+      await previous;
+    } finally {
+      clearInterval(beat);
+    }
   }
 
   private async markRevoked(): Promise<void> {
@@ -209,7 +238,7 @@ export class Runner {
 
     this.revoked = true;
     this.abandon.abort();
-    for (const { worker } of this.workers.values()) worker.revoke();
+    for (const { worker } of this.workers.values()) worker?.revoke();
     this.deps.out.error("This computer was removed in Squid (its runner was revoked). Stopping and deleting the stored token. To connect again, create a new pairing code in Squid.");
     await this.deps.onRevoked?.();
   }

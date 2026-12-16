@@ -6,8 +6,11 @@
 import { AcpClient, AcpError, AcpExitError } from "./acp.ts";
 import { launchSpec, systemPromptParams, type Catalogue, type Descriptor } from "./catalogue.ts";
 import { harnessEnvironment } from "./env.ts";
-import { decidePermission, squidServerName, type PermissionContext } from "./permissions.ts";
+import { decidePermission, newServerName, type PermissionContext } from "./permissions.ts";
 import { assertGuid, createWorkdir, removeWorkdir } from "./workdir.ts";
+import { AbortedError } from "./api.ts";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import type { Credentials, Link, TokenChannel } from "./channel.ts";
 import type { SessionStore } from "./store.ts";
 
@@ -22,22 +25,34 @@ export type SessionsDeps = {
   proxy: { command: string; args: string[] };
   origin: string;
   idleMs?: number;
+  startMs?: number;
+  killGraceMs?: number;
   onRefused?: (conversationId: string, toolName: string) => void;
 };
 
 const defaultIdleMs = 5 * 60_000;
+
+// A harness gets this long to answer initialize, session/new or session/load; the turn itself has no time limit.
+export class StartTimeoutError extends Error {
+  static readonly defaultMs = 60_000;
+
+  constructor(ms: number = StartTimeoutError.defaultMs) {
+    super(`The tool did not start within ${Math.round(ms / 1000)} seconds`);
+  }
+}
 
 // Rule 4: said once, in the harness's own turn, after a refusal ended it without an answer.
 export const nudgeText = "Only Squid's tools exist here: there are no files, shell, browser or web. Answer the person using the Squid tools only, and say plainly what cannot be done with them.";
 
 // ── A live session ───────────────────────────────────────────────────
 
-type TurnState = { permissions: PermissionContext; refused: number; textChars: number; nudged: boolean; onText: (text: string) => void };
+type TurnState = { permissions: PermissionContext; refused: number; textChars: number; onText: (text: string) => void };
 
 export class LiveSession {
   readonly conversationId: string;
   readonly descriptor: Descriptor;
   readonly workdir: string;
+  readonly serverName = newServerName();
   sessionId = "";
   model: string | null = null;
   idleTimer: NodeJS.Timeout | undefined;
@@ -46,9 +61,12 @@ export class LiveSession {
   private loading = false;
   private agentLoads = false;
   private turn: TurnState | undefined;
+  private turnMark = 0;
+  private readonly killWaitMs: number;
   private readonly onRefused: (conversationId: string, toolName: string) => void;
 
-  constructor(conversationId: string, descriptor: Descriptor, workdir: string, onRefused: (conversationId: string, toolName: string) => void) {
+  constructor(conversationId: string, descriptor: Descriptor, workdir: string, onRefused: (conversationId: string, toolName: string) => void, killGraceMs = 3000) {
+    this.killWaitMs = killGraceMs * 2 + 2000;
     this.conversationId = conversationId;
     this.descriptor = descriptor;
     this.workdir = workdir;
@@ -68,8 +86,9 @@ export class LiveSession {
     return this.acp.alive;
   }
 
+  // What the harness wrote to stderr since the current (or last) turn began; before any turn, since it started.
   get stderrTail(): string {
-    return this.acp.stderrTail;
+    return this.acp.stderrSince(this.turnMark);
   }
 
   get supportsLoad(): boolean {
@@ -164,7 +183,8 @@ export class LiveSession {
   // ── A turn ─────────────────────────────────────────────────────────
 
   async runTurn(text: string, onText: (text: string) => void): Promise<TurnResult> {
-    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: squidServerName, seen: new Set() }, refused: 0, textChars: 0, nudged: false, onText };
+    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set() }, refused: 0, textChars: 0, onText };
+    this.turnMark = this.acp.stderrMark;
 
     try {
       let result = await this.prompt(text);
@@ -184,11 +204,11 @@ export class LiveSession {
 
   private shouldNudge(stopReason: string): boolean {
     const turn = this.turn as TurnState;
-    return this.descriptor.capabilities.endsTurnOnRejection && stopReason === "end_turn" && turn.refused > 0 && turn.textChars === 0 && !turn.nudged;
+    return this.descriptor.capabilities.endsTurnOnRejection && stopReason === "end_turn" && turn.refused > 0 && turn.textChars === 0;
   }
 
+  // Once per turn: runTurn asks for it at most one time and a second empty ending is left as it is.
   private nudge(): Promise<TurnResult> {
-    (this.turn as TurnState).nudged = true;
     return this.prompt(nudgeText);
   }
 
@@ -206,7 +226,7 @@ export class LiveSession {
     clearTimeout(this.idleTimer);
     this.link.close();
     this.acp.kill();
-    await this.acp.exited;
+    await Promise.race([this.acp.exited, new Promise((resolve) => setTimeout(resolve, this.killWaitMs).unref?.())]);
   }
 }
 
@@ -215,19 +235,46 @@ export class LiveSession {
 export class HarnessSessions {
   private readonly deps: SessionsDeps;
   private readonly live = new Map<string, LiveSession>();
+  private readonly turns = new Map<string, Promise<unknown>>();
   private readonly idleMs: number;
+  private readonly startMs: number;
+  private readonly killGraceMs: number;
 
   constructor(deps: SessionsDeps) {
     this.deps = deps;
     this.idleMs = deps.idleMs ?? defaultIdleMs;
+    this.startMs = deps.startMs ?? StartTimeoutError.defaultMs;
+    this.killGraceMs = deps.killGraceMs ?? 3000;
   }
 
   get size(): number {
     return this.live.size;
   }
 
-  async open(request: OpenRequest): Promise<Opened> {
+  // The harness's own settings directory: one per harness under the runner's data folder, private, kept between runs
+  // (session/load needs what is in it) and removed by `disconnect`.
+  harnessHome(descriptor: Descriptor): string {
+    const home = join(this.deps.dataDir, "harness", descriptor.id);
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    return home;
+  }
+
+  // Opening and closing one conversation's session never overlap: a closing session removes its folder, and that must not be a new session's.
+  private exclusive<T>(key: string, action: () => Promise<T>): Promise<T> {
+    const previous = this.turns.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(action);
+    this.turns.set(key, next);
+    void next.catch(() => {}).finally(() => this.turns.get(key) === next && this.turns.delete(key));
+    return next;
+  }
+
+  // `signal` ends a start that is taking long (Cancelling, Lost, a revoked runner, Ctrl-C): the harness process is killed.
+  async open(request: OpenRequest, signal?: AbortSignal): Promise<Opened> {
     const key = assertGuid("conversationId", request.conversationId);
+    return this.exclusive(key, () => this.openNow(key, request, signal));
+  }
+
+  private async openNow(key: string, request: OpenRequest, signal?: AbortSignal): Promise<Opened> {
     const existing = this.live.get(key);
 
     if (existing?.alive && existing.descriptor.id === request.descriptor.id) {
@@ -236,8 +283,8 @@ export class HarnessSessions {
       return { live: existing, how: "reused" };
     }
 
-    if (existing) await this.drop(key, existing);
-    return this.start(key, request);
+    if (existing) await this.dropNow(key, existing);
+    return this.start(key, request, signal);
   }
 
   release(live: LiveSession): void {
@@ -251,23 +298,47 @@ export class HarnessSessions {
     await Promise.all([...this.live.entries()].map(([key, live]) => this.drop(key, live)));
   }
 
-  private async start(key: string, request: OpenRequest): Promise<Opened> {
+  // The start sequence raced against the start time and the abort signal; losing the race kills the harness.
+  private async start(key: string, request: OpenRequest, signal?: AbortSignal): Promise<Opened> {
+    if (signal?.aborted) throw new AbortedError();
+
     const workdir = createWorkdir(this.deps.dataDir, request.conversationId);
     const link = this.deps.channel.register();
-    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool));
+    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool), this.killGraceMs);
+    let timer: NodeJS.Timeout | undefined;
+    let stop: (() => void) | undefined;
+
+    const giveUp = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new StartTimeoutError(this.startMs)), this.startMs);
+      stop = () => reject(new AbortedError());
+      signal?.addEventListener("abort", stop, { once: true });
+    });
+
+    const sequence = this.startSequence(live, link, request, workdir);
+    sequence.catch(() => {});
 
     try {
-      link.setCredentials(request.credentials);
-      await live.start(this.launch(request, workdir), link);
-      const how = await live.openSession(this.mcpServers(link), request.systemPrompt, this.storedFor(request));
-      this.deps.store.set(request.conversationId, { harness: request.descriptor.id, sessionId: live.sessionId });
+      const how = await Promise.race([sequence, giveUp]);
       this.live.set(key, live);
       return { live, how };
     } catch (error) {
+      if (error instanceof Error) (error as Error & { stderrTail?: string }).stderrTail = live.stderrTail;
       await live.close().catch(() => {});
       removeWorkdir(this.deps.dataDir, request.conversationId);
       throw error;
+    } finally {
+      clearTimeout(timer);
+      if (stop) signal?.removeEventListener("abort", stop);
     }
+  }
+
+  private async startSequence(live: LiveSession, link: Link, request: OpenRequest, workdir: string): Promise<"loaded" | "new"> {
+    link.setCredentials(request.credentials);
+    await live.start(this.launch(request, workdir), link);
+
+    const how = await live.openSession(this.mcpServers(link, live.serverName), request.systemPrompt, this.storedFor(request));
+    this.deps.store.set(request.conversationId, { harness: request.descriptor.id, sessionId: live.sessionId });
+    return how;
   }
 
   private storedFor(request: OpenRequest): string | undefined {
@@ -276,18 +347,22 @@ export class HarnessSessions {
   }
 
   private launch(request: OpenRequest, workdir: string): ConstructorParameters<typeof AcpClient>[0] {
-    const spec = launchSpec(request.descriptor, request.executable);
+    const spec = launchSpec(request.descriptor, request.executable, this.harnessHome(request.descriptor));
     const env = { ...harnessEnvironment(this.deps.env(), request.descriptor.envPass), ...spec.env };
 
-    return { command: spec.command, args: spec.args, env, cwd: workdir };
+    return { command: spec.command, args: spec.args, env, cwd: workdir, killGraceMs: this.killGraceMs };
   }
 
-  private mcpServers(link: Link): unknown[] {
+  private mcpServers(link: Link, name: string): unknown[] {
     const { command, args } = this.deps.proxy;
-    return [{ name: squidServerName, command, args: [...args, "mcp-proxy", "--socket", this.deps.channel.address, "--origin", this.deps.origin, "--nonce", link.nonce], env: [] }];
+    return [{ name, command, args: [...args, "mcp-proxy", "--socket", this.deps.channel.address, "--origin", this.deps.origin, "--nonce", link.nonce], env: [] }];
   }
 
-  private async drop(key: string, live: LiveSession): Promise<void> {
+  private drop(key: string, live: LiveSession): Promise<void> {
+    return this.exclusive(key, () => this.dropNow(key, live));
+  }
+
+  private async dropNow(key: string, live: LiveSession): Promise<void> {
     if (this.live.get(key) === live) this.live.delete(key);
 
     await live.close();

@@ -495,6 +495,7 @@ const { harnessEnvironment } = m_agent_env_ts;
                                                                                                       
                                            
                                                              
+                                         
                                                                            
                                          
                                                                                                         
@@ -535,6 +536,15 @@ function noPermissionSkipping(id         , args          , field        )       
   if (bad) fail(id, `"${field}" carries ${bad}, a flag that skips permission requests`);
 }
 
+// The one value the runner fills in is the harness's own settings directory; a descriptor cannot ask for anything else.
+const placeholderPattern = /\{([^{}]*)\}/g;
+
+function onlyKnownPlaceholders(id         , values          )       {
+  for (const value of values)
+    for (const match of value.matchAll(placeholderPattern))
+      if (match[1] !== "harnessHome") fail(id, `unknown placeholder {${match[1]}}; only {harnessHome} is known`);
+}
+
 function parseSystemPrompt(id         , value         )                             {
   const prompt = object(id, value, "systemPrompt");
   if (prompt.kind === "firstPrompt") return { kind: "firstPrompt" };
@@ -563,6 +573,8 @@ function parseDescriptor(source         )             {
   if (isolationArgs.length === 0 && Object.keys(isolationEnv).length === 0) fail(id, `"isolation" must give the harness its own settings (args or env)`);
   noPermissionSkipping(id, acpArgs, "acp.args");
   noPermissionSkipping(id, isolationArgs, "isolation.args");
+  const signIn = raw.signIn === undefined ? undefined : { args: strings(id, object(id, raw.signIn, "signIn").args, "signIn.args") };
+  onlyKnownPlaceholders(id, [...isolationArgs, ...Object.values(isolationEnv), ...(signIn?.args ?? [])]);
 
   return {
     id,
@@ -575,6 +587,7 @@ function parseDescriptor(source         )             {
     },
     acp: { command: text(id, acp.command, "acp.command"), args: acpArgs },
     isolation: { args: isolationArgs, env: isolationEnv },
+    signIn,
     systemPrompt: parseSystemPrompt(id, raw.systemPrompt),
     permissions: { mcpTool: { toolName: text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") } },
     capabilities: { loadSession: capabilities.loadSession === true, cancel: capabilities.cancel === true, usage: capabilities.usage === true, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
@@ -596,8 +609,18 @@ function buildCatalogue(sources           )            {
 // ── Starting ─────────────────────────────────────────────────────────
 
 // The command and arguments to start a harness's ACP server: its own arguments, then the ones that isolate it from the person's settings.
-function launchSpec(descriptor            , executable        )                                                                   {
-  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args], env: { ...descriptor.isolation.env } };
+function launchSpec(descriptor            , executable        , harnessHome        )                                                                   {
+  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome);
+
+  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args].map(fill), env: Object.fromEntries(Object.entries(descriptor.isolation.env).map(([name, value]) => [name, fill(value)])) };
+}
+
+// The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.
+function signInHint(descriptor            , harnessHome        )                     {
+  if (!descriptor.signIn) return undefined;
+
+  const quote = (text        ) => (/\s/.test(text) ? `"${text}"` : text);
+  return [descriptor.detect.command, ...descriptor.signIn.args.map((arg) => quote(arg.replaceAll("{harnessHome}", harnessHome)))].join(" ");
 }
 
 // Where the descriptor puts the system prompt in session/new; a harness with no such slot gets it in front of the first prompt instead.
@@ -669,7 +692,7 @@ async function detectHarness(descriptor            , envSource                  
   return { ...base, executable, ready: true, version: descriptor.detect.versionPattern.exec(output)?.[1] ?? null, problem: null };
 }
 
-return { parseDescriptor, buildCatalogue, launchSpec, systemPromptParams, resolveExecutable, detectHarness };
+return { parseDescriptor, buildCatalogue, launchSpec, signInHint, systemPromptParams, resolveExecutable, detectHarness };
 })();
 
 const m_agent_channel_ts = (() => {
@@ -789,7 +812,7 @@ const { createInterface } = n_node_readline;
                                                               
                                                 
 
-                                                                                                   
+                                                                                                                         
                            
                                                         
                                                                                                                    
@@ -819,17 +842,24 @@ class AcpClient {
           nextId = 0;
           gone                          ;
           stderr = "";
+          stderrTotal = 0;
+                   killGraceMs        ;
 
   constructor(launch        , handlers             ) {
     this.handlers = handlers;
-    this.child = spawn(launch.command, launch.args, { cwd: launch.cwd, env: launch.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    this.killGraceMs = launch.killGraceMs ?? 3000;
+    // Its own process group (POSIX), so stopping the harness stops what it started too: its MCP servers, shells, helpers.
+    this.child = spawn(launch.command, launch.args, { cwd: launch.cwd, env: launch.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
     this.exited = new Promise((resolve) => {
       this.child.on("error", (error) => this.end(new AcpExitError(`could not start ${launch.command}: ${(error         ).message}`), resolve, null, null));
       this.child.on("close", (code, signal) => this.end(new AcpExitError(`the harness exited (${code ?? signal})`), resolve, code, signal));
     });
 
     createInterface({ input: this.child.stdout , crlfDelay: Infinity }).on("line", (line) => this.onLine(line));
-    this.child.stderr .on("data", (chunk) => (this.stderr = (this.stderr + chunk).slice(-stderrKeep)));
+    this.child.stderr .on("data", (chunk) => {
+      this.stderrTotal += String(chunk).length;
+      this.stderr = (this.stderr + chunk).slice(-stderrKeep);
+    });
     this.child.stdin .on("error", () => {});
   }
 
@@ -841,9 +871,15 @@ class AcpClient {
     return !this.gone;
   }
 
-  // The end of what the harness wrote to stderr; only for choosing an error kind, never shown.
-  get stderrTail()         {
-    return this.stderr;
+  // How much the harness has written to stderr so far; a later stderrSince(mark) is only what came after.
+  get stderrMark()         {
+    return this.stderrTotal;
+  }
+
+  // The end of what the harness wrote to stderr after the mark; only for choosing an error kind, never shown.
+  stderrSince(mark        )         {
+    const fresh = Math.max(0, this.stderrTotal - mark);
+    return fresh === 0 ? "" : this.stderr.slice(-fresh);
   }
 
   request(method        , params         )               {
@@ -860,8 +896,18 @@ class AcpClient {
     if (!this.gone) this.write({ jsonrpc: "2.0", method, params });
   }
 
+  // Asks the harness and everything it started to stop, and forces them to after the grace period.
   kill()       {
-    this.child.kill();
+    if (this.gone) return;
+
+    signalTree(this.child, "SIGTERM");
+    const timer = setTimeout(() => signalTree(this.child, "SIGKILL"), this.killGraceMs);
+    timer.unref?.();
+    void this.exited.then(() => {
+      clearTimeout(timer);
+      // The harness is gone, but something it started may have outlived it.
+      signalTree(this.child, "SIGKILL");
+    });
   }
 
           write(message         )       {
@@ -910,14 +956,548 @@ class AcpClient {
   }
 }
 
+// The harness's whole process tree: the group on macOS and Linux, taskkill /T on Windows. Errors mean it is already gone.
+function signalTree(child              , signal                       )       {
+  if (child.pid === undefined) return;
+
+  try {
+    if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", ...(signal === "SIGKILL" ? ["/F"] : [])], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+    else process.kill(-child.pid, signal);
+  } catch {
+    // Already gone.
+  }
+}
+
 return { AcpError, AcpExitError, AcpClient };
+})();
+
+const m_agent_permissions_ts = (() => {
+const { randomBytes } = n_node_crypto;
+// Rules 2 and 3: what the harness may do when it asks for permission.
+// Only a tool of the run's own Squid MCP server is allowed, found by the exact server name in the request's structured fields
+// (never by the word "squid" in a title), and only once per tool call id: Squid's "ask the person" arrives as a second request
+// for the same call, and allowing it would press "yes" for the person. Everything else, including every shape this code does not know, is rejected.
+
+                                          
+                                                   
+
+// The name one live session registers its stdio proxy under in session/new, and the only server name its permission requests may carry.
+// Never a name a person would choose by hand (the README suggests "squid" for their own server), and different for every session,
+// so a harness that cannot isolate itself fully and still loads the person's own MCP servers cannot get them trusted.
+function newServerName()         {
+  return `squid-run-${randomBytes(4).toString("hex")}`;
+}
+
+                                                                  
+                                                                                               
+                                                                                   
+
+const toolNamePattern = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+function field(root         , path        )          {
+  return path.split(".").reduce         ((node, key) => (node && typeof node === "object" && Object.hasOwn(node, key) ? (node                           )[key] : undefined), root);
+}
+
+// Why a request is not one of the run's own Squid tools, or undefined when it is.
+function foreignReason(toolCall         , ctx                   )                     {
+  if (!toolCall || typeof toolCall !== "object") return "the request carries no tool call";
+  if (field(toolCall, "name") !== ctx.shape.toolName) return "it is not an MCP tool call";
+  if (field(toolCall, ctx.shape.serverField) !== ctx.serverName) return "it is not a tool of the Squid server";
+
+  const tool = field(toolCall, ctx.shape.toolField);
+  if (typeof tool !== "string" || !toolNamePattern.test(tool)) return "the tool is not named";
+
+  return undefined;
+}
+
+function repeatReason(toolCall         , ctx                   )                     {
+  const id = field(toolCall, "toolCallId");
+  if (typeof id !== "string" || id === "") return "the tool call has no id";
+  if (ctx.seen.has(id)) return "a second request for a call already allowed";
+
+  return undefined;
+}
+
+function pick(options         , kinds          )                {
+  if (!Array.isArray(options)) return null;
+
+  for (const kind of kinds) {
+    const found = options.find((option                  ) => option && option.kind === kind && typeof option.optionId === "string");
+    if (found) return found.optionId;
+  }
+
+  return null;
+}
+
+function reject(options         , reason        )           {
+  return { allow: false, optionId: pick(options, ["reject_once", "reject_always"]), reason };
+}
+
+// Records the call id when it allows, so the same call cannot be allowed twice.
+function decidePermission(params         , ctx                   )           {
+  const toolCall = field(params, "toolCall");
+  const options = field(params, "options");
+
+  const why = foreignReason(toolCall, ctx) ?? repeatReason(toolCall, ctx);
+  if (why) return reject(options, why);
+
+  const allowOnce = pick(options, ["allow_once"]);
+  if (allowOnce === null) return reject(options, "no one-time allow option was offered");
+
+  ctx.seen.add(field(toolCall, "toolCallId")          );
+  return { allow: true, optionId: allowOnce, reason: "a tool of the run's own Squid server" };
+}
+
+return { newServerName, decidePermission };
+})();
+
+const m_agent_workdir_ts = (() => {
+const { mkdirSync, rmSync, lstatSync } = n_node_fs;
+const { join } = n_node_path;
+// Rule 6: a conversation's working directory is a fresh, empty, private folder under the runner's own data directory.
+// The harness starts there, never in the person's own folders. Ids come from the server, so they are checked before they become part of a path.
+
+                                                       
+                                 
+
+const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Returns the id in its canonical (lower-case) form.
+function assertGuid(what        , value         )         {
+  if (typeof value !== "string" || !guidPattern.test(value)) throw new Error(`${what} is not a valid id`);
+  return value.toLowerCase();
+}
+
+function workRoot(dataDir        )         {
+  return join(dataDir, "work");
+}
+
+function workdirPath(dataDir        , conversationId        )         {
+  return join(workRoot(dataDir), assertGuid("conversationId", conversationId));
+}
+
+function removeIfPresent(path        )       {
+  try {
+    lstatSync(path);
+  } catch {
+    return;
+  }
+
+  // rmSync never follows a symlink it is asked to remove; it removes the link itself.
+  rmSync(path, { recursive: true, force: true });
+}
+
+function createWorkdir(dataDir        , conversationId        )         {
+  const path = workdirPath(dataDir, conversationId);
+
+  removeIfPresent(path);
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  return path;
+}
+
+function removeWorkdir(dataDir        , conversationId        )       {
+  removeIfPresent(workdirPath(dataDir, conversationId));
+}
+
+function sweepWorkdirs(dataDir        )       {
+  rmSync(workRoot(dataDir), { recursive: true, force: true });
+  mkdirSync(workRoot(dataDir), { recursive: true, mode: 0o700 });
+}
+
+return { assertGuid, workRoot, workdirPath, createWorkdir, removeWorkdir, sweepWorkdirs };
+})();
+
+const m_agent_session_ts = (() => {
+const { AcpClient, AcpError, AcpExitError } = m_agent_acp_ts;
+const { launchSpec, systemPromptParams,                                 } = m_agent_catalogue_ts;
+const { harnessEnvironment } = m_agent_env_ts;
+const { decidePermission, newServerName,                        } = m_agent_permissions_ts;
+const { assertGuid, createWorkdir, removeWorkdir } = m_agent_workdir_ts;
+const { AbortedError } = m_agent_api_ts;
+const { mkdirSync } = n_node_fs;
+const { join } = n_node_path;
+// One harness process and one ACP session per conversation.
+// A session starts with the descriptor's own settings (rule 1), an environment from the allow list (rule 5) and a fresh empty folder (rule 6);
+// it answers the harness's permission requests with the policy (rules 2 and 3) and nudges an empty turn once after a rejection (rule 4).
+// A process in use stays alive; an idle one is closed after a few minutes and a later run loads the session again.
+
+                                                             
+                                                                                                 
+                                              
+                                                                                           
+                                                                        
+                                        
+                                    
+                                 
+                                                                    
+                                               
+
+                                                                                                                                                 
+                                                                             
+                                                                                                             
+                            
+                  
+                        
+                      
+                                                
+                                             
+                 
+                  
+                   
+                       
+                                                                 
+  
+
+const defaultIdleMs = 5 * 60_000;
+
+// A harness gets this long to answer initialize, session/new or session/load; the turn itself has no time limit.
+class StartTimeoutError extends Error {
+  static          defaultMs = 60_000;
+
+  constructor(ms         = StartTimeoutError.defaultMs) {
+    super(`The tool did not start within ${Math.round(ms / 1000)} seconds`);
+  }
+}
+
+// Rule 4: said once, in the harness's own turn, after a refusal ended it without an answer.
+const nudgeText = "Only Squid's tools exist here: there are no files, shell, browser or web. Answer the person using the Squid tools only, and say plainly what cannot be done with them.";
+
+// ── A live session ───────────────────────────────────────────────────
+
+                                                                                                                        
+
+class LiveSession {
+           conversationId        ;
+           descriptor            ;
+           workdir        ;
+           serverName = newServerName();
+  sessionId = "";
+  model                = null;
+  idleTimer                            ;
+          acp            ;
+          link       ;
+          loading = false;
+          agentLoads = false;
+          turn                       ;
+          turnMark = 0;
+                   killWaitMs        ;
+                   onRefused                                                    ;
+
+  constructor(conversationId        , descriptor            , workdir        , onRefused                                                    , killGraceMs = 3000) {
+    this.killWaitMs = killGraceMs * 2 + 2000;
+    this.conversationId = conversationId;
+    this.descriptor = descriptor;
+    this.workdir = workdir;
+    this.onRefused = onRefused;
+  }
+
+  attach(acp           , link      )       {
+    this.acp = acp;
+    this.link = link;
+  }
+
+  get pid()                     {
+    return this.acp.pid;
+  }
+
+  get alive()          {
+    return this.acp.alive;
+  }
+
+  // What the harness wrote to stderr since the current (or last) turn began; before any turn, since it started.
+  get stderrTail()         {
+    return this.acp.stderrSince(this.turnMark);
+  }
+
+  get supportsLoad()          {
+    return this.descriptor.capabilities.loadSession;
+  }
+
+  begin(credentials             )       {
+    this.link.setCredentials(credentials);
+  }
+
+  end()       {
+    this.link.setCredentials(null);
+  }
+
+  // ── Handlers for what the harness sends ────────────────────────────
+
+           handlers = {
+    onNotification: (method        , params     ) => this.onNotification(method, params),
+    onRequest: (method        , params     ) => this.onRequest(method, params)
+  };
+
+  setLoading(loading         )       {
+    this.loading = loading;
+  }
+
+          onNotification(method        , params     )       {
+    if (method !== "session/update" || this.loading || params?.sessionId !== this.sessionId) return;
+
+    const update = params.update;
+    if (update?.sessionUpdate !== "agent_message_chunk" || update.content?.type !== "text" || typeof update.content.text !== "string") return;
+
+    this.turn?.onText(update.content.text);
+    if (this.turn) this.turn.textChars += update.content.text.length;
+  }
+
+          async onRequest(method        , params     )                   {
+    if (method !== "session/request_permission") throw new AcpError(-32601, "not supported");
+
+    const turn = this.turn;
+    const decision = turn ? decidePermission(params, turn.permissions) : { allow: false, optionId: this.rejectOptionOf(params), reason: "no turn" };
+
+    if (!decision.allow) {
+      if (turn) turn.refused++;
+      this.onRefused(this.conversationId, String(params?.toolCall?.name ?? "a tool").slice(0, 60));
+    }
+
+    return { outcome: decision.optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId: decision.optionId } };
+  }
+
+          rejectOptionOf(params     )                {
+    const options                                       = Array.isArray(params?.options) ? params.options : [];
+    return options.find((option) => option.kind === "reject_once")?.optionId ?? null;
+  }
+
+  // ── Starting ───────────────────────────────────────────────────────
+
+  async start(launch                                            , link      )                {
+    this.attach(new AcpClient(launch, this.handlers), link);
+
+    const hello = await this.acp.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "squid-agent", version: "0.1.0" } });
+    this.agentLoads = hello?.agentCapabilities?.loadSession === true;
+  }
+
+  async openSession(mcpServers           , systemPrompt        , stored                    )                            {
+    const params = { cwd: this.workdir, mcpServers, ...systemPromptParams(this.descriptor, systemPrompt) };
+    const loaded = stored && this.agentLoads ? await this.load(stored, params) : false;
+    if (loaded) return "loaded";
+
+    const created = await this.acp.request("session/new", params);
+    this.sessionId = created.sessionId;
+    this.model = created.models?.currentModelId ?? null;
+    return "new";
+  }
+
+  // The harness replays the conversation while it loads; none of that is new text.
+          async load(sessionId        , params        )                   {
+    this.sessionId = sessionId;
+    this.loading = true;
+
+    try {
+      const loaded = await this.acp.request("session/load", { sessionId, ...params });
+      this.model = loaded?.models?.currentModelId ?? null;
+      return true;
+    } catch (error) {
+      if (error instanceof AcpExitError) throw error;
+      return false;
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  // ── A turn ─────────────────────────────────────────────────────────
+
+  async runTurn(text        , onText                        )                      {
+    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: this.serverName, seen: new Set() }, refused: 0, textChars: 0, onText };
+    this.turnMark = this.acp.stderrMark;
+
+    try {
+      let result = await this.prompt(text);
+      if (this.shouldNudge(result.stopReason)) result = this.add(result, await this.nudge());
+      return result;
+    } finally {
+      this.turn = undefined;
+    }
+  }
+
+          async prompt(text        )                      {
+    const result = await this.acp.request("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text }] });
+    const usage = result?.usage;
+
+    return { stopReason: String(result?.stopReason ?? "end_turn"), usage: this.descriptor.capabilities.usage && usage ? { inputTokens: Number(usage.inputTokens ?? 0), outputTokens: Number(usage.outputTokens ?? 0) } : null };
+  }
+
+          shouldNudge(stopReason        )          {
+    const turn = this.turn             ;
+    return this.descriptor.capabilities.endsTurnOnRejection && stopReason === "end_turn" && turn.refused > 0 && turn.textChars === 0;
+  }
+
+  // Once per turn: runTurn asks for it at most one time and a second empty ending is left as it is.
+          nudge()                      {
+    return this.prompt(nudgeText);
+  }
+
+          add(first            , second            )             {
+    const usage = first.usage && second.usage ? { inputTokens: first.usage.inputTokens + second.usage.inputTokens, outputTokens: first.usage.outputTokens + second.usage.outputTokens } : (second.usage ?? first.usage);
+    return { stopReason: second.stopReason, usage };
+  }
+
+  cancel()       {
+    if (this.descriptor.capabilities.cancel) this.acp.notify("session/cancel", { sessionId: this.sessionId });
+    else this.acp.kill();
+  }
+
+  async close()                {
+    clearTimeout(this.idleTimer);
+    this.link.close();
+    this.acp.kill();
+    await Promise.race([this.acp.exited, new Promise((resolve) => setTimeout(resolve, this.killWaitMs).unref?.())]);
+  }
+}
+
+// ── The pool ─────────────────────────────────────────────────────────
+
+class HarnessSessions {
+                   deps              ;
+                   live = new Map                     ();
+                   turns = new Map                          ();
+                   idleMs        ;
+                   startMs        ;
+                   killGraceMs        ;
+
+  constructor(deps              ) {
+    this.deps = deps;
+    this.idleMs = deps.idleMs ?? defaultIdleMs;
+    this.startMs = deps.startMs ?? StartTimeoutError.defaultMs;
+    this.killGraceMs = deps.killGraceMs ?? 3000;
+  }
+
+  get size()         {
+    return this.live.size;
+  }
+
+  // The harness's own settings directory: one per harness under the runner's data folder, private, kept between runs
+  // (session/load needs what is in it) and removed by `disconnect`.
+  harnessHome(descriptor            )         {
+    const home = join(this.deps.dataDir, "harness", descriptor.id);
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    return home;
+  }
+
+  // Opening and closing one conversation's session never overlap: a closing session removes its folder, and that must not be a new session's.
+          exclusive   (key        , action                  )             {
+    const previous = this.turns.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(action);
+    this.turns.set(key, next);
+    void next.catch(() => {}).finally(() => this.turns.get(key) === next && this.turns.delete(key));
+    return next;
+  }
+
+  // `signal` ends a start that is taking long (Cancelling, Lost, a revoked runner, Ctrl-C): the harness process is killed.
+  async open(request             , signal              )                  {
+    const key = assertGuid("conversationId", request.conversationId);
+    return this.exclusive(key, () => this.openNow(key, request, signal));
+  }
+
+          async openNow(key        , request             , signal              )                  {
+    const existing = this.live.get(key);
+
+    if (existing?.alive && existing.descriptor.id === request.descriptor.id) {
+      clearTimeout(existing.idleTimer);
+      existing.begin(request.credentials);
+      return { live: existing, how: "reused" };
+    }
+
+    if (existing) await this.dropNow(key, existing);
+    return this.start(key, request, signal);
+  }
+
+  release(live             )       {
+    live.end();
+    clearTimeout(live.idleTimer);
+    live.idleTimer = setTimeout(() => void this.drop(live.conversationId, live), this.idleMs);
+    live.idleTimer.unref?.();
+  }
+
+  async closeAll()                {
+    await Promise.all([...this.live.entries()].map(([key, live]) => this.drop(key, live)));
+  }
+
+  // The start sequence raced against the start time and the abort signal; losing the race kills the harness.
+          async start(key        , request             , signal              )                  {
+    if (signal?.aborted) throw new AbortedError();
+
+    const workdir = createWorkdir(this.deps.dataDir, request.conversationId);
+    const link = this.deps.channel.register();
+    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool), this.killGraceMs);
+    let timer                            ;
+    let stop                          ;
+
+    const giveUp = new Promise       ((_, reject) => {
+      timer = setTimeout(() => reject(new StartTimeoutError(this.startMs)), this.startMs);
+      stop = () => reject(new AbortedError());
+      signal?.addEventListener("abort", stop, { once: true });
+    });
+
+    const sequence = this.startSequence(live, link, request, workdir);
+    sequence.catch(() => {});
+
+    try {
+      const how = await Promise.race([sequence, giveUp]);
+      this.live.set(key, live);
+      return { live, how };
+    } catch (error) {
+      if (error instanceof Error) (error                                   ).stderrTail = live.stderrTail;
+      await live.close().catch(() => {});
+      removeWorkdir(this.deps.dataDir, request.conversationId);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      if (stop) signal?.removeEventListener("abort", stop);
+    }
+  }
+
+          async startSequence(live             , link      , request             , workdir        )                            {
+    link.setCredentials(request.credentials);
+    await live.start(this.launch(request, workdir), link);
+
+    const how = await live.openSession(this.mcpServers(link, live.serverName), request.systemPrompt, this.storedFor(request));
+    this.deps.store.set(request.conversationId, { harness: request.descriptor.id, sessionId: live.sessionId });
+    return how;
+  }
+
+          storedFor(request             )                     {
+    const stored = this.deps.store.get(request.conversationId);
+    return request.descriptor.capabilities.loadSession && stored?.harness === request.descriptor.id ? stored.sessionId : undefined;
+  }
+
+          launch(request             , workdir        )                                             {
+    const spec = launchSpec(request.descriptor, request.executable, this.harnessHome(request.descriptor));
+    const env = { ...harnessEnvironment(this.deps.env(), request.descriptor.envPass), ...spec.env };
+
+    return { command: spec.command, args: spec.args, env, cwd: workdir, killGraceMs: this.killGraceMs };
+  }
+
+          mcpServers(link      , name        )            {
+    const { command, args } = this.deps.proxy;
+    return [{ name, command, args: [...args, "mcp-proxy", "--socket", this.deps.channel.address, "--origin", this.deps.origin, "--nonce", link.nonce], env: [] }];
+  }
+
+          drop(key        , live             )                {
+    return this.exclusive(key, () => this.dropNow(key, live));
+  }
+
+          async dropNow(key        , live             )                {
+    if (this.live.get(key) === live) this.live.delete(key);
+
+    await live.close();
+    removeWorkdir(this.deps.dataDir, live.conversationId);
+  }
+}
+
+return { StartTimeoutError, nudgeText, LiveSession, HarnessSessions };
 })();
 
 const m_agent_failures_ts = (() => {
 const { AcpError, AcpExitError } = m_agent_acp_ts;
+const { StartTimeoutError } = m_agent_session_ts;
 // Names a failure the way Squid's finish call wants it: an errorKind and a short message without secrets or conversation text.
 
                                                   
+                                                 
 
                                                                                                                                  
                                                            
@@ -931,11 +1511,12 @@ function shortMessage(text        )         {
   return text.replace(secretShaped, "[redacted]").replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
+// An error that says something of its own is classified by that; stderr only helps a bare "the harness exited".
 function kindOf(error         , stderr        )            {
-  const said = `${(error         ).message ?? ""} ${stderr}`;
+  const said = `${(error         ).message ?? ""} ${error instanceof AcpExitError ? stderr : ""}`;
   const code = error instanceof AcpError ? error.code : 0;
 
-  if (error instanceof AcpExitError && /could not start/.test(error.message)) return "HarnessUnavailable";
+  if (error instanceof StartTimeoutError || (error instanceof AcpExitError && /could not start/.test(error.message))) return "HarnessUnavailable";
   if (code === -32000 || code === 401 || notSignedIn.test(said)) return "HarnessNotSignedIn";
   if (code === 429 || limitReached.test(said)) return "HarnessLimitReached";
   if (error instanceof AcpExitError) return "HarnessCrashed";
@@ -1075,62 +1656,6 @@ class TextBatcher {
 return { TextBatcher };
 })();
 
-const m_agent_workdir_ts = (() => {
-const { mkdirSync, rmSync, lstatSync } = n_node_fs;
-const { join } = n_node_path;
-// Rule 6: a conversation's working directory is a fresh, empty, private folder under the runner's own data directory.
-// The harness starts there, never in the person's own folders. Ids come from the server, so they are checked before they become part of a path.
-
-                                                       
-                                 
-
-const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-// Returns the id in its canonical (lower-case) form.
-function assertGuid(what        , value         )         {
-  if (typeof value !== "string" || !guidPattern.test(value)) throw new Error(`${what} is not a valid id`);
-  return value.toLowerCase();
-}
-
-function workRoot(dataDir        )         {
-  return join(dataDir, "work");
-}
-
-function workdirPath(dataDir        , conversationId        )         {
-  return join(workRoot(dataDir), assertGuid("conversationId", conversationId));
-}
-
-function removeIfPresent(path        )       {
-  try {
-    lstatSync(path);
-  } catch {
-    return;
-  }
-
-  // rmSync never follows a symlink it is asked to remove; it removes the link itself.
-  rmSync(path, { recursive: true, force: true });
-}
-
-function createWorkdir(dataDir        , conversationId        )         {
-  const path = workdirPath(dataDir, conversationId);
-
-  removeIfPresent(path);
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  return path;
-}
-
-function removeWorkdir(dataDir        , conversationId        )       {
-  removeIfPresent(workdirPath(dataDir, conversationId));
-}
-
-function sweepWorkdirs(dataDir        )       {
-  rmSync(workRoot(dataDir), { recursive: true, force: true });
-  mkdirSync(workRoot(dataDir), { recursive: true, mode: 0o700 });
-}
-
-return { assertGuid, workRoot, workdirPath, createWorkdir, removeWorkdir, sweepWorkdirs };
-})();
-
 const m_agent_ui_ts = (() => {
 
 // What the person sees. Plain lines a non-expert can follow; never conversation text, never a credential.
@@ -1180,6 +1705,7 @@ const { classifyFailure, stopReasonOutcome,                                     
 const { TextBatcher } = m_agent_batcher_ts;
 const { assertGuid } = m_agent_workdir_ts;
 const { shortId,          } = m_agent_ui_ts;
+const { signInHint,                                                } = m_agent_catalogue_ts;
 // One run, from the moment Squid hands it over to its finish call: check it, open the harness session, give the harness the person's message,
 // send its text back in small batches, answer Cancelling and Lost, report how it ended. Squid learns of tool calls and approvals from its own /mcp,
 // so the runner reports text and the way the turn ended, and nothing else of substance.
@@ -1189,7 +1715,7 @@ const { shortId,          } = m_agent_ui_ts;
                                            
                                           
                                             
-                                                                      
+                                                                                            
                                                                              
 
                                                                                                                                                                                                                                    
@@ -1279,6 +1805,9 @@ class RunWorker {
           status                                    = "Running";
           cancelReason = "Squid asked to stop";
           live                         ;
+          released = false;
+          plan                  ;
+                   opening = new AbortController();
           heartbeatTimer                            ;
           killTimer                            ;
           beating = false;
@@ -1298,7 +1827,7 @@ class RunWorker {
     if (this.deps.halt.aborted) this.onHalt();
 
     try {
-      const plan = await this.validate();
+      const plan = (this.plan = await this.validate());
       this.deps.out.event(`Question received (${this.label}). Answering with ${plan.descriptor.displayName}${plan.detected.version ? ` ${plan.detected.version}` : ""}.`);
       this.startHeartbeat();
       await this.finish(await this.answer(plan), plan);
@@ -1311,6 +1840,12 @@ class RunWorker {
 
   // The runner was revoked: stop the harness and send nothing more for this run.
   revoke()       {
+    this.revoked = true;
+    this.markLost();
+  }
+
+  // A newer attempt of this run now holds it: this one stops quietly and sends nothing more.
+  supersede()       {
     this.revoked = true;
     this.markLost();
   }
@@ -1356,7 +1891,7 @@ class RunWorker {
 
           async answer(plan      )                               {
     const { run, deps } = this;
-    const opened = await deps.sessions.open({ conversationId: run.conversationId, descriptor: plan.descriptor, executable: plan.executable, systemPrompt: run.systemPrompt, credentials: { runToken: run.runToken, mcpUrl: run.mcpUrl, spaceId: run.space?.id ?? 0 } });
+    const opened = await deps.sessions.open({ conversationId: run.conversationId, descriptor: plan.descriptor, executable: plan.executable, systemPrompt: run.systemPrompt, credentials: { runToken: run.runToken, mcpUrl: run.mcpUrl, spaceId: run.space?.id ?? 0 } }, this.opening.signal);
     this.live = opened.live;
 
     if (this.status !== "Running") return { outcome: "cancelled", error: null, usage: null };
@@ -1371,10 +1906,26 @@ class RunWorker {
           verdict(result                                        , live             )          {
     if (this.tooLong) return { outcome: "failed", error: { kind: "HarnessFailed", message: "The answer is longer than Squid accepts" }, usage: null };
     if (this.status === "Cancelling") return { outcome: "cancelled", error: null, usage: result.turn?.usage ?? null };
-    if (result.error) return { outcome: "failed", error: classifyFailure(result.error, live.stderrTail), usage: null };
+    if (result.error) return { outcome: "failed", error: this.withHint(classifyFailure(result.error, live.stderrTail)), usage: null };
 
     const turn = result.turn              ;
     return { ...stopReasonOutcome(turn.stopReason), usage: turn.usage };
+  }
+
+  // A harness that looks signed out in its private directory is told how to sign in there (it may be signed in elsewhere, for the person's own use).
+          withHint(failure         )          {
+    const command = this.plan && failure.kind === "HarnessNotSignedIn" ? signInHint(this.plan.descriptor, this.deps.sessions.harnessHome(this.plan.descriptor)) : undefined;
+    return command ? { kind: failure.kind, message: `${failure.message}. Sign in for the runner's own settings with: ${command}`.slice(0, 480) } : failure;
+  }
+
+  // The session goes back to the pool exactly once; after that this worker never touches it again, so a late answer cannot cancel the conversation's next run.
+          releaseSession()       {
+    const live = this.live;
+    if (!live || this.released) return;
+
+    this.released = true;
+    this.live = undefined;
+    this.deps.sessions.release(live);
   }
 
           async drain()                {
@@ -1422,6 +1973,7 @@ class RunWorker {
 
     this.status = "Lost";
     this.lost.abort();
+    this.opening.abort();
     this.live?.cancel();
     this.armKill();
     return new AbortedError();
@@ -1432,6 +1984,7 @@ class RunWorker {
 
     this.status = "Cancelling";
     this.cancelReason = reason;
+    this.opening.abort();
     this.live?.cancel();
     this.armKill();
   }
@@ -1442,6 +1995,7 @@ class RunWorker {
   }
 
           observe(state                      )       {
+    if (this.released) return;
     if (state?.status === "Lost") this.markLost();
     else if (state?.status === "Cancelling") this.requestCancel("Squid asked to stop");
   }
@@ -1471,7 +2025,7 @@ class RunWorker {
     if (!verdict || this.status === "Lost") return this.reportLost();
 
     const body             = { attempt: this.run.attempt, outcome: verdict.outcome, error: verdict.error, usage: verdict.usage, harnessVersion: plan.detected.version, model: this.live?.model ?? null };
-    this.live && this.deps.sessions.release(this.live);
+    this.releaseSession();
 
     const answer = await this.sendFinish(body);
     if (answer) this.report(answer.status, verdict);
@@ -1511,12 +2065,12 @@ class RunWorker {
           async fail(error         )                {
     if (this.status === "Lost") return this.reportLost();
 
-    const failure          = error instanceof RunRejected ? { kind: error.kind, message: error.message } : classifyFailure(error, this.live?.stderrTail ?? "");
+    const failure          = error instanceof RunRejected ? { kind: error.kind, message: error.message } : this.withHint(classifyFailure(error, (error                           ).stderrTail ?? this.live?.stderrTail ?? ""));
     await this.drain().catch(() => {});
 
     const verdict          = this.status === "Cancelling" ? { outcome: "cancelled", error: null, usage: null } : { outcome: "failed", error: failure, usage: null };
     const body             = { attempt: this.run.attempt, outcome: verdict.outcome, error: verdict.error, usage: null, harnessVersion: null, model: this.live?.model ?? null };
-    if (this.live) this.deps.sessions.release(this.live);
+    this.releaseSession();
 
     const answer = await this.sendFinish(body);
     if (answer) this.report(answer.status, verdict);
@@ -1527,7 +2081,7 @@ class RunWorker {
     clearTimeout(this.killTimer);
     this.batcher.stop();
     this.deps.halt.removeEventListener("abort", this.onHalt);
-    if (this.status === "Lost" && this.live) this.deps.sessions.release(this.live);
+    if (this.status === "Lost") this.releaseSession();
   }
 }
 
@@ -1565,6 +2119,9 @@ const protocolVersion = 1;
 
                                                  
 
+// A run being worked on: its attempt, the worker (not there yet while a newer attempt waits for an older one), and when it is over.
+                                                                                     
+
 // ── Sleep ────────────────────────────────────────────────────────────
 
 // A timer that fires much later than it should means the computer was asleep (or frozen); `onWake` runs then.
@@ -1595,7 +2152,7 @@ class Runner {
                    deps            ;
                    settings          ;
                    link              ;
-                   workers = new Map                                                    ();
+                   workers = new Map               ();
                    abandon = new AbortController();
           halt              ;
           wake = new AbortController();
@@ -1697,7 +2254,7 @@ class Runner {
     this.deps.out.event("This computer woke up; checking in with Squid again.");
     this.wake.abort();
     this.wake = new AbortController();
-    for (const { worker } of this.workers.values()) worker.pulse();
+    for (const { worker } of this.workers.values()) worker?.pulse();
     void this.refreshHarnesses().then(() => this.announce(this.halt)).catch(() => {});
   }
 
@@ -1737,11 +2294,37 @@ class Runner {
   }
 
           start(run                                                )       {
-    if (this.workers.has(run.id)) return;
+    const current = this.workers.get(run.id);
+    if (!current) return this.launch(run, undefined);
+    if (run.attempt <= current.attempt) return;
 
-    const worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
-    const done = worker.execute().catch((error) => this.deps.out.error(`A run failed unexpectedly: ${(error         ).message}`)).finally(() => this.workers.delete(run.id));
-    this.workers.set(run.id, { worker, done });
+    // The server gave the run to a newer attempt (a lease lapsed, perhaps in sleep) while the old worker is still stopping:
+    // the old one is told to stop, and the newer one runs when it has, heartbeating meanwhile so the lease does not lapse again.
+    current.worker?.supersede();
+    this.launch(run, current);
+  }
+
+          launch(run                                                , after                   )       {
+    const entry        = { attempt: run.attempt, worker: undefined, done: Promise.resolve() };
+    this.workers.set(run.id, entry);
+    entry.done = this.work(run, entry, after).catch((error) => this.deps.out.error(`A run failed unexpectedly: ${(error         ).message}`)).finally(() => this.workers.get(run.id) === entry && this.workers.delete(run.id));
+  }
+
+          async work(run                                                , entry       , after                   )                {
+    if (after) await this.waitHeartbeating(run, after.done);
+    if (this.revoked || this.workers.get(run.id) !== entry) return;
+
+    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
+    await entry.worker.execute();
+  }
+
+          async waitHeartbeating(run                                                , previous               )                {
+    const beat = setInterval(() => void this.deps.api.heartbeat(run.id, run.attempt, this.abandon.signal).catch(() => {}), this.settings.heartbeatMs);
+    try {
+      await previous;
+    } finally {
+      clearInterval(beat);
+    }
   }
 
           async markRevoked()                {
@@ -1749,7 +2332,7 @@ class Runner {
 
     this.revoked = true;
     this.abandon.abort();
-    for (const { worker } of this.workers.values()) worker.revoke();
+    for (const { worker } of this.workers.values()) worker?.revoke();
     this.deps.out.error("This computer was removed in Squid (its runner was revoked). Stopping and deleting the stored token. To connect again, create a new pairing code in Squid.");
     await this.deps.onRevoked?.();
   }
@@ -1772,387 +2355,6 @@ class Runner {
 }
 
 return { protocolVersion, watchForSleep, Runner };
-})();
-
-const m_agent_permissions_ts = (() => {
-
-// Rules 2 and 3: what the harness may do when it asks for permission.
-// Only a tool of the run's own Squid MCP server is allowed, found by the exact server name in the request's structured fields
-// (never by the word "squid" in a title), and only once per tool call id: Squid's "ask the person" arrives as a second request
-// for the same call, and allowing it would press "yes" for the person. Everything else, including every shape this code does not know, is rejected.
-
-                                                   
-
-// The name the run's stdio proxy is registered under in session/new, and the only server name a permission request may carry.
-const squidServerName = "squid";
-
-                                                                  
-                                                                                               
-                                                                                   
-
-const toolNamePattern = /^[A-Za-z0-9_.:-]{1,128}$/;
-
-function field(root         , path        )          {
-  return path.split(".").reduce         ((node, key) => (node && typeof node === "object" && Object.hasOwn(node, key) ? (node                           )[key] : undefined), root);
-}
-
-// Why a request is not one of the run's own Squid tools, or undefined when it is.
-function foreignReason(toolCall         , ctx                   )                     {
-  if (!toolCall || typeof toolCall !== "object") return "the request carries no tool call";
-  if (field(toolCall, "name") !== ctx.shape.toolName) return "it is not an MCP tool call";
-  if (field(toolCall, ctx.shape.serverField) !== ctx.serverName) return "it is not a tool of the Squid server";
-
-  const tool = field(toolCall, ctx.shape.toolField);
-  if (typeof tool !== "string" || !toolNamePattern.test(tool)) return "the tool is not named";
-
-  return undefined;
-}
-
-function repeatReason(toolCall         , ctx                   )                     {
-  const id = field(toolCall, "toolCallId");
-  if (typeof id !== "string" || id === "") return "the tool call has no id";
-  if (ctx.seen.has(id)) return "a second request for a call already allowed";
-
-  return undefined;
-}
-
-function pick(options         , kinds          )                {
-  if (!Array.isArray(options)) return null;
-
-  for (const kind of kinds) {
-    const found = options.find((option                  ) => option && option.kind === kind && typeof option.optionId === "string");
-    if (found) return found.optionId;
-  }
-
-  return null;
-}
-
-function reject(options         , reason        )           {
-  return { allow: false, optionId: pick(options, ["reject_once", "reject_always"]), reason };
-}
-
-// Records the call id when it allows, so the same call cannot be allowed twice.
-function decidePermission(params         , ctx                   )           {
-  const toolCall = field(params, "toolCall");
-  const options = field(params, "options");
-
-  const why = foreignReason(toolCall, ctx) ?? repeatReason(toolCall, ctx);
-  if (why) return reject(options, why);
-
-  const allowOnce = pick(options, ["allow_once"]);
-  if (allowOnce === null) return reject(options, "no one-time allow option was offered");
-
-  ctx.seen.add(field(toolCall, "toolCallId")          );
-  return { allow: true, optionId: allowOnce, reason: "a tool of the run's own Squid server" };
-}
-
-return { squidServerName, decidePermission };
-})();
-
-const m_agent_session_ts = (() => {
-const { AcpClient, AcpError, AcpExitError } = m_agent_acp_ts;
-const { launchSpec, systemPromptParams,                                 } = m_agent_catalogue_ts;
-const { harnessEnvironment } = m_agent_env_ts;
-const { decidePermission, squidServerName,                        } = m_agent_permissions_ts;
-const { assertGuid, createWorkdir, removeWorkdir } = m_agent_workdir_ts;
-// One harness process and one ACP session per conversation.
-// A session starts with the descriptor's own settings (rule 1), an environment from the allow list (rule 5) and a fresh empty folder (rule 6);
-// it answers the harness's permission requests with the policy (rules 2 and 3) and nudges an empty turn once after a rejection (rule 4).
-// A process in use stays alive; an idle one is closed after a few minutes and a later run loads the session again.
-
-                                                             
-                                                                                                 
-                                              
-                                                                                             
-                                                                        
-                                                                    
-                                               
-
-                                                                                                                                                 
-                                                                             
-                                                                                                             
-                            
-                  
-                        
-                      
-                                                
-                                             
-                 
-                  
-                                                                 
-  
-
-const defaultIdleMs = 5 * 60_000;
-
-// Rule 4: said once, in the harness's own turn, after a refusal ended it without an answer.
-const nudgeText = "Only Squid's tools exist here: there are no files, shell, browser or web. Answer the person using the Squid tools only, and say plainly what cannot be done with them.";
-
-// ── A live session ───────────────────────────────────────────────────
-
-                                                                                                                                         
-
-class LiveSession {
-           conversationId        ;
-           descriptor            ;
-           workdir        ;
-  sessionId = "";
-  model                = null;
-  idleTimer                            ;
-          acp            ;
-          link       ;
-          loading = false;
-          agentLoads = false;
-          turn                       ;
-                   onRefused                                                    ;
-
-  constructor(conversationId        , descriptor            , workdir        , onRefused                                                    ) {
-    this.conversationId = conversationId;
-    this.descriptor = descriptor;
-    this.workdir = workdir;
-    this.onRefused = onRefused;
-  }
-
-  attach(acp           , link      )       {
-    this.acp = acp;
-    this.link = link;
-  }
-
-  get pid()                     {
-    return this.acp.pid;
-  }
-
-  get alive()          {
-    return this.acp.alive;
-  }
-
-  get stderrTail()         {
-    return this.acp.stderrTail;
-  }
-
-  get supportsLoad()          {
-    return this.descriptor.capabilities.loadSession;
-  }
-
-  begin(credentials             )       {
-    this.link.setCredentials(credentials);
-  }
-
-  end()       {
-    this.link.setCredentials(null);
-  }
-
-  // ── Handlers for what the harness sends ────────────────────────────
-
-           handlers = {
-    onNotification: (method        , params     ) => this.onNotification(method, params),
-    onRequest: (method        , params     ) => this.onRequest(method, params)
-  };
-
-  setLoading(loading         )       {
-    this.loading = loading;
-  }
-
-          onNotification(method        , params     )       {
-    if (method !== "session/update" || this.loading || params?.sessionId !== this.sessionId) return;
-
-    const update = params.update;
-    if (update?.sessionUpdate !== "agent_message_chunk" || update.content?.type !== "text" || typeof update.content.text !== "string") return;
-
-    this.turn?.onText(update.content.text);
-    if (this.turn) this.turn.textChars += update.content.text.length;
-  }
-
-          async onRequest(method        , params     )                   {
-    if (method !== "session/request_permission") throw new AcpError(-32601, "not supported");
-
-    const turn = this.turn;
-    const decision = turn ? decidePermission(params, turn.permissions) : { allow: false, optionId: this.rejectOptionOf(params), reason: "no turn" };
-
-    if (!decision.allow) {
-      if (turn) turn.refused++;
-      this.onRefused(this.conversationId, String(params?.toolCall?.name ?? "a tool").slice(0, 60));
-    }
-
-    return { outcome: decision.optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId: decision.optionId } };
-  }
-
-          rejectOptionOf(params     )                {
-    const options                                       = Array.isArray(params?.options) ? params.options : [];
-    return options.find((option) => option.kind === "reject_once")?.optionId ?? null;
-  }
-
-  // ── Starting ───────────────────────────────────────────────────────
-
-  async start(launch                                            , link      )                {
-    this.attach(new AcpClient(launch, this.handlers), link);
-
-    const hello = await this.acp.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "squid-agent", version: "0.1.0" } });
-    this.agentLoads = hello?.agentCapabilities?.loadSession === true;
-  }
-
-  async openSession(mcpServers           , systemPrompt        , stored                    )                            {
-    const params = { cwd: this.workdir, mcpServers, ...systemPromptParams(this.descriptor, systemPrompt) };
-    const loaded = stored && this.agentLoads ? await this.load(stored, params) : false;
-    if (loaded) return "loaded";
-
-    const created = await this.acp.request("session/new", params);
-    this.sessionId = created.sessionId;
-    this.model = created.models?.currentModelId ?? null;
-    return "new";
-  }
-
-  // The harness replays the conversation while it loads; none of that is new text.
-          async load(sessionId        , params        )                   {
-    this.sessionId = sessionId;
-    this.loading = true;
-
-    try {
-      const loaded = await this.acp.request("session/load", { sessionId, ...params });
-      this.model = loaded?.models?.currentModelId ?? null;
-      return true;
-    } catch (error) {
-      if (error instanceof AcpExitError) throw error;
-      return false;
-    } finally {
-      this.loading = false;
-    }
-  }
-
-  // ── A turn ─────────────────────────────────────────────────────────
-
-  async runTurn(text        , onText                        )                      {
-    this.turn = { permissions: { shape: this.descriptor.permissions.mcpTool, serverName: squidServerName, seen: new Set() }, refused: 0, textChars: 0, nudged: false, onText };
-
-    try {
-      let result = await this.prompt(text);
-      if (this.shouldNudge(result.stopReason)) result = this.add(result, await this.nudge());
-      return result;
-    } finally {
-      this.turn = undefined;
-    }
-  }
-
-          async prompt(text        )                      {
-    const result = await this.acp.request("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text }] });
-    const usage = result?.usage;
-
-    return { stopReason: String(result?.stopReason ?? "end_turn"), usage: this.descriptor.capabilities.usage && usage ? { inputTokens: Number(usage.inputTokens ?? 0), outputTokens: Number(usage.outputTokens ?? 0) } : null };
-  }
-
-          shouldNudge(stopReason        )          {
-    const turn = this.turn             ;
-    return this.descriptor.capabilities.endsTurnOnRejection && stopReason === "end_turn" && turn.refused > 0 && turn.textChars === 0 && !turn.nudged;
-  }
-
-          nudge()                      {
-    (this.turn             ).nudged = true;
-    return this.prompt(nudgeText);
-  }
-
-          add(first            , second            )             {
-    const usage = first.usage && second.usage ? { inputTokens: first.usage.inputTokens + second.usage.inputTokens, outputTokens: first.usage.outputTokens + second.usage.outputTokens } : (second.usage ?? first.usage);
-    return { stopReason: second.stopReason, usage };
-  }
-
-  cancel()       {
-    if (this.descriptor.capabilities.cancel) this.acp.notify("session/cancel", { sessionId: this.sessionId });
-    else this.acp.kill();
-  }
-
-  async close()                {
-    clearTimeout(this.idleTimer);
-    this.link.close();
-    this.acp.kill();
-    await this.acp.exited;
-  }
-}
-
-// ── The pool ─────────────────────────────────────────────────────────
-
-class HarnessSessions {
-                   deps              ;
-                   live = new Map                     ();
-                   idleMs        ;
-
-  constructor(deps              ) {
-    this.deps = deps;
-    this.idleMs = deps.idleMs ?? defaultIdleMs;
-  }
-
-  get size()         {
-    return this.live.size;
-  }
-
-  async open(request             )                  {
-    const key = assertGuid("conversationId", request.conversationId);
-    const existing = this.live.get(key);
-
-    if (existing?.alive && existing.descriptor.id === request.descriptor.id) {
-      clearTimeout(existing.idleTimer);
-      existing.begin(request.credentials);
-      return { live: existing, how: "reused" };
-    }
-
-    if (existing) await this.drop(key, existing);
-    return this.start(key, request);
-  }
-
-  release(live             )       {
-    live.end();
-    clearTimeout(live.idleTimer);
-    live.idleTimer = setTimeout(() => void this.drop(live.conversationId, live), this.idleMs);
-    live.idleTimer.unref?.();
-  }
-
-  async closeAll()                {
-    await Promise.all([...this.live.entries()].map(([key, live]) => this.drop(key, live)));
-  }
-
-          async start(key        , request             )                  {
-    const workdir = createWorkdir(this.deps.dataDir, request.conversationId);
-    const link = this.deps.channel.register();
-    const live = new LiveSession(key, request.descriptor, workdir, (id, tool) => this.deps.onRefused?.(id, tool));
-
-    try {
-      link.setCredentials(request.credentials);
-      await live.start(this.launch(request, workdir), link);
-      const how = await live.openSession(this.mcpServers(link), request.systemPrompt, this.storedFor(request));
-      this.deps.store.set(request.conversationId, { harness: request.descriptor.id, sessionId: live.sessionId });
-      this.live.set(key, live);
-      return { live, how };
-    } catch (error) {
-      await live.close().catch(() => {});
-      removeWorkdir(this.deps.dataDir, request.conversationId);
-      throw error;
-    }
-  }
-
-          storedFor(request             )                     {
-    const stored = this.deps.store.get(request.conversationId);
-    return request.descriptor.capabilities.loadSession && stored?.harness === request.descriptor.id ? stored.sessionId : undefined;
-  }
-
-          launch(request             , workdir        )                                             {
-    const spec = launchSpec(request.descriptor, request.executable);
-    const env = { ...harnessEnvironment(this.deps.env(), request.descriptor.envPass), ...spec.env };
-
-    return { command: spec.command, args: spec.args, env, cwd: workdir };
-  }
-
-          mcpServers(link      )            {
-    const { command, args } = this.deps.proxy;
-    return [{ name: squidServerName, command, args: [...args, "mcp-proxy", "--socket", this.deps.channel.address, "--origin", this.deps.origin, "--nonce", link.nonce], env: [] }];
-  }
-
-          async drop(key        , live             )                {
-    if (this.live.get(key) === live) this.live.delete(key);
-
-    await live.close();
-    removeWorkdir(this.deps.dataDir, live.conversationId);
-  }
-}
-
-return { nudgeText, LiveSession, HarnessSessions };
 })();
 
 const m_agent_store_ts = (() => {
@@ -2707,6 +2909,7 @@ async function disconnectCommand(_args        , deps         )                  
   await forgetConnection(deps, config.server);
   rmSync(join(deps.dataDir, "sessions.json"), { force: true });
   rmSync(workRoot(deps.dataDir), { recursive: true, force: true });
+  rmSync(join(deps.dataDir, "harness"), { recursive: true, force: true });
 
   deps.out.say(`Disconnected from ${config.server}: the token and the remembered conversations on this computer are deleted.`);
   deps.out.say("To finish, remove this computer in Squid (Settings, My computer, delete) so the server stops using it.");
@@ -2743,8 +2946,17 @@ const harnessSources            = [
     },
     "isolation": {
       "args": [
-        "--cli_dir_name",
-        "squid-agent"
+        "--gemini-dir",
+        "{harnessHome}",
+        "--include-default-customizations=false"
+      ]
+    },
+    "signIn": {
+      "args": [
+        "acp",
+        "--login",
+        "--gemini-dir",
+        "{harnessHome}"
       ]
     },
     "mcp": "stdio",

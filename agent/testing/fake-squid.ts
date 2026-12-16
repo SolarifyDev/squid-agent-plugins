@@ -9,7 +9,7 @@ export type Run = {
   id: string; attempt: number; conversationId: string; harness: string; space: { id: number; name: string }; runToken: string; mcpUrl: string; leaseSeconds: number;
   systemPrompt: string; input: { kind: "message" | "approval"; text: string }; history: { role: string; text: string }[];
 };
-export type RunRecord = { run: Run; status: "Running" | "Cancelling" | "Lost"; lastSeq: number; chunks: { seq: number; text: string }[]; textCalls: { seq: number; text: string }[]; heartbeats: number; finishes: any[]; finishStatus: string; claimed: boolean };
+export type RunRecord = { run: Run; status: "Running" | "Cancelling" | "Lost"; heartbeatTimes: number[]; lastSeq: number; chunks: { seq: number; text: string }[]; textCalls: { seq: number; text: string }[]; heartbeats: number; finishes: any[]; finishStatus: string; claimed: boolean };
 export type Failure = { match: RegExp; status: number; times: number; headers?: Record<string, string>; kind?: string };
 export type McpCall = { headers: IncomingMessage["headers"]; body: any };
 
@@ -26,6 +26,7 @@ export class FakeSquid {
   readonly queue: Run[] = [];
   failures: Failure[] = [];
   pollWaitMs = 120;
+  heartbeatDelayMs = 0;
   owner = "Mars";
   protocol = 1;
   minProtocol = 1;
@@ -87,7 +88,7 @@ export class FakeSquid {
     const run = this.makeRun(over);
     this.queue.push(run);
     const existing = this.runs.get(run.id);
-    this.runs.set(run.id, { run, status: "Running", lastSeq: 0, chunks: [], textCalls: [], heartbeats: 0, finishes: existing?.finishes ?? [], finishStatus: "Completed", claimed: false });
+    this.runs.set(run.id, { run, status: "Running", heartbeatTimes: [], lastSeq: 0, chunks: [], textCalls: [], heartbeats: 0, finishes: existing?.finishes ?? [], finishStatus: "Completed", claimed: false });
     return run;
   }
 
@@ -186,7 +187,11 @@ export class FakeSquid {
     if (!record) return this.error(res, 404, "RunNotFound");
     if (body?.attempt !== record.run.attempt) return this.send(res, 200, { status: "Lost" });
 
-    if (kind === "heartbeat") record.heartbeats++;
+    if (kind === "heartbeat") {
+      record.heartbeats++;
+      record.heartbeatTimes.push(Date.now());
+      if (this.heartbeatDelayMs > 0) return void setTimeout(() => this.send(res, 200, { status: record.status }), this.heartbeatDelayMs);
+    }
     if (kind === "text") return this.text_(res, record, body);
     if (kind === "finish") return this.finish(res, record, body);
 

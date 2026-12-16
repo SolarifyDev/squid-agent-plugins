@@ -1,6 +1,7 @@
 // Names a failure the way Squid's finish call wants it: an errorKind and a short message without secrets or conversation text.
 
 import { AcpError, AcpExitError } from "./acp.ts";
+import { StartTimeoutError } from "./session.ts";
 
 export type ErrorKind = "HarnessNotSignedIn" | "HarnessCrashed" | "HarnessUnavailable" | "HarnessLimitReached" | "HarnessFailed";
 export type Failure = { kind: ErrorKind; message: string };
@@ -14,11 +15,12 @@ function shortMessage(text: string): string {
   return text.replace(secretShaped, "[redacted]").replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
+// An error that says something of its own is classified by that; stderr only helps a bare "the harness exited".
 function kindOf(error: unknown, stderr: string): ErrorKind {
-  const said = `${(error as Error).message ?? ""} ${stderr}`;
+  const said = `${(error as Error).message ?? ""} ${error instanceof AcpExitError ? stderr : ""}`;
   const code = error instanceof AcpError ? error.code : 0;
 
-  if (error instanceof AcpExitError && /could not start/.test(error.message)) return "HarnessUnavailable";
+  if (error instanceof StartTimeoutError || (error instanceof AcpExitError && /could not start/.test(error.message))) return "HarnessUnavailable";
   if (code === -32000 || code === 401 || notSignedIn.test(said)) return "HarnessNotSignedIn";
   if (code === 429 || limitReached.test(said)) return "HarnessLimitReached";
   if (error instanceof AcpExitError) return "HarnessCrashed";

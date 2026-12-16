@@ -239,6 +239,7 @@ export async function disconnectCommand(_args: Parsed, deps: CliDeps): Promise<n
   await forgetConnection(deps, config.server);
   rmSync(join(deps.dataDir, "sessions.json"), { force: true });
   rmSync(workRoot(deps.dataDir), { recursive: true, force: true });
+  rmSync(join(deps.dataDir, "harness"), { recursive: true, force: true });
 
   deps.out.say(`Disconnected from ${config.server}: the token and the remembered conversations on this computer are deleted.`);
   deps.out.say("To finish, remove this computer in Squid (Settings, My computer, delete) so the server stops using it.");

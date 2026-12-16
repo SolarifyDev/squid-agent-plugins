@@ -1,11 +1,13 @@
 // The whole runner against a fake Squid server (PROTOCOL.md) and a scripted fake ACP harness: real processes, real sockets, real proxy.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { watchForSleep } from "./runner.ts";
 import { FakeSquid } from "./testing/fake-squid.ts";
 import { makeRig, say, wait } from "./testing/runner-rig.ts";
 
+const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
 const shell = { toolCallId: "p1", name: "run_command", kind: "execute", title: "git add -h", rawInput: { CommandLine: "git add -h" } };
 
 // ── Announcing and the banner ────────────────────────────────────────
@@ -74,14 +76,14 @@ test("the person sees when a run starts and ends, and never the conversation tex
 });
 
 test("the harness gets the system prompt, an isolated start and no secret from the person's environment", async (t) => {
-  const { squid, launch, finished, harness } = await makeRig(t, say("ok"));
+  const { squid, launch, finished, harness, dir } = await makeRig(t, say("ok"));
   await launch();
   const run = squid.enqueue({ systemPrompt: "You are the Squid assistant. Be brief." });
 
   await finished(run);
 
   assert.equal(harness.of("session/new")[0].params._meta.fake.systemPrompt.append, "You are the Squid assistant. Be brief.");
-  assert.deepEqual(harness.of("start")[0].argv.slice(-2), ["--isolated", "squid-agent"]);
+  assert.deepEqual(harness.of("start")[0].argv.slice(-2), ["--isolated", join(dir, "harness", "fake")]);
   assert.equal("AWS_SECRET_ACCESS_KEY" in harness.of("start")[0].env, false);
 });
 
@@ -661,4 +663,184 @@ test("each conversation's folder is removed when its session is closed", async (
   assert.equal(workdirs().length, 1);
   await squid.until(() => workdirs().length === 0, "the folder to be removed", 3000);
   assert.equal(existsSync(workdirs()[0] ?? "/nonexistent"), false);
+});
+
+// ── Isolation and the sign-in hint (item 1) ──────────────────────────
+
+test("a harness that looks signed out in its own directory is told exactly how to sign in there", async (t) => {
+  const { squid, launch, finished, dir } = await makeRig(t, { authError: true, turns: [] });
+  await launch();
+  const run = squid.enqueue();
+
+  await finished(run);
+  const error = squid.record(run.id).finishes[0].error;
+
+  assert.equal(error.kind, "HarnessNotSignedIn");
+  assert.ok(error.message.includes(`--login --home ${join(dir, "harness", "fake")}`), error.message);
+  assert.ok(error.message.length <= 480);
+});
+
+test("the person's own sign-in file is never copied into the harness's directory", async (t) => {
+  const { squid, launch, finished, dir } = await makeRig(t, say("ok"));
+  await launch();
+  const run = squid.enqueue();
+
+  await finished(run);
+
+  assert.deepEqual(existsSync(join(dir, "harness", "fake")) ? readdirSync(join(dir, "harness", "fake")) : [], []);
+});
+
+// ── A harness that hangs while starting (item 3) ─────────────────────
+
+test("a harness that does not start in time fails the run as HarnessUnavailable and the process is killed", async (t) => {
+  const { squid, launch, finished, harness } = await makeRig(t, { hang: "initialize", turns: [] }, { startMs: 500 });
+  await launch();
+  const run = squid.enqueue();
+
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].error.kind, "HarnessUnavailable");
+  assert.match(squid.record(run.id).finishes[0].error.message, /did not start within/);
+  await wait(300);
+  assert.ok(gone(harness.of("start")[0].pid));
+});
+
+test("Cancelling stops a start that hangs: the run finishes cancelled and the process is killed", async (t) => {
+  const { squid, launch, finished, harness } = await makeRig(t, { hang: "session/new", turns: [] }, { startMs: 60_000 });
+  await launch();
+  const run = squid.enqueue();
+  await squid.until(() => squid.record(run.id).claimed && harness.of("initialize").length > 0, "the start");
+
+  squid.record(run.id).status = "Cancelling";
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "cancelled");
+  await wait(300);
+  assert.ok(gone(harness.of("start")[0].pid));
+});
+
+test("Lost stops a start that hangs: nothing is sent and the process is killed", async (t) => {
+  const { squid, launch, harness } = await makeRig(t, { hang: "initialize", turns: [] }, { startMs: 60_000 });
+  await launch();
+  const run = squid.enqueue();
+  await squid.until(() => harness.of("start").length > 0, "the start");
+
+  squid.record(run.id).status = "Lost";
+  await squid.until(() => gone(harness.of("start")[0].pid), "the harness to be killed");
+
+  assert.equal(squid.record(run.id).finishes.length, 0);
+});
+
+test("a revoked runner stops a start that hangs", async (t) => {
+  const { squid, launch, harness } = await makeRig(t, { hang: "initialize", turns: [] }, { startMs: 60_000 });
+  const runner = await launch();
+  squid.enqueue();
+  await squid.until(() => harness.of("start").length > 0, "the start");
+
+  squid.revoked = true;
+
+  assert.equal(await runner.done, "revoked");
+  assert.ok(gone(harness.of("start")[0].pid));
+});
+
+test("Ctrl-C stops a start that hangs: the run finishes cancelled and the runner ends", async (t) => {
+  const { squid, launch, harness } = await makeRig(t, { hang: "initialize", turns: [] }, { startMs: 60_000 });
+  const runner = await launch();
+  const run = squid.enqueue();
+  await squid.until(() => harness.of("start").length > 0, "the start");
+
+  const result = await runner.stop();
+
+  assert.equal(result, "stopped");
+  assert.equal(squid.record(run.id).finishes[0].outcome, "cancelled");
+  assert.ok(gone(harness.of("start")[0].pid));
+});
+
+test("a run slot is not taken for good by a hanging start", async (t) => {
+  const { squid, launch, finished } = await makeRig(t, { hang: "initialize", turns: [] }, { startMs: 300 });
+  await launch();
+  const runs = [0, 1, 2, 3].map(() => squid.enqueue());
+
+  for (const run of runs) await finished(run);
+
+  assert.equal(runs.every((r) => squid.record(r.id).finishes[0].error.kind === "HarnessUnavailable"), true);
+});
+
+// ── A late answer after the session was released (item 5) ────────────
+
+test("a heartbeat answered Lost after its run finished does not cancel or release the session the next run is using", async (t) => {
+  const { squid, launch, finished, harness } = await makeRig(t, { turns: [
+    { when: "^first", steps: [{ text: "one" }, { wait: 250 }] },
+    { when: "^second", steps: [{ wait: 700 }, { mcp: { tool: "squid_get_context", id: "s1" } }, { text: "second ok" }] }
+  ] });
+  squid.heartbeatDelayMs = 500;
+  await launch();
+  const first = squid.enqueue({ input: { kind: "message", text: "first" } });
+  await squid.until(() => squid.record(first.id).heartbeats > 0, "a heartbeat in flight");
+  await finished(first);
+
+  squid.record(first.id).status = "Lost";
+  const second = squid.enqueue({ conversationId: first.conversationId, input: { kind: "message", text: "second" } });
+  await finished(second);
+
+  assert.equal(squid.text(second.id), "second ok");
+  assert.equal(harness.of("cancel").length, 0, "the late Lost cancelled the next run's turn");
+  assert.equal(harness.of("mcp-result")[0].result.content[0].text, "done squid_get_context", "the next run's token was taken away");
+});
+
+// ── The same run coming back as a newer attempt (item 7) ─────────────
+
+test("a newer attempt of a run still being worked on waits for the old worker to end, heartbeating, and then runs", async (t) => {
+  const { squid, launch, finished, harness } = await makeRig(t, { turns: [
+    { when: "^long", steps: [{ text: "start " }, { waitForCancel: true, afterCancelWait: 500 }] },
+    { when: "^attempt2", steps: [{ text: "second attempt" }] }
+  ] });
+  await launch();
+  const first = squid.enqueue({ input: { kind: "message", text: "long" } });
+  await squid.until(() => squid.text(first.id).includes("start"), "the first text");
+
+  squid.enqueue({ id: first.id, conversationId: first.conversationId, attempt: 2, runToken: "sqt_second", input: { kind: "message", text: "attempt2" } });
+  await finished(first);
+
+  const record = squid.record(first.id);
+  const promptAt = harness.of("prompt").find((p) => p.text === "attempt2").at;
+  assert.equal(record.run.attempt, 2);
+  assert.equal(squid.text(first.id), "second attempt");
+  assert.deepEqual(squid.requests.filter((r) => r.path.endsWith("/finish")).map((r) => r.body.attempt), [2], "only the newer attempt reports");
+  assert.ok(record.heartbeatTimes.some((at) => at < promptAt), "no heartbeat for the new attempt while it waited");
+});
+
+test("a repeat of the attempt already being worked on is still ignored", async (t) => {
+  const { squid, launch, finished, harness } = await makeRig(t, { turns: [{ steps: [{ text: "x" }, { wait: 400 }] }] });
+  await launch();
+  const run = squid.enqueue();
+  await squid.until(() => squid.record(run.id).claimed, "claim");
+  squid.queue.push(run);
+
+  await finished(run);
+  await wait(200);
+
+  assert.equal(harness.of("prompt").length, 1);
+});
+
+// ── Which stderr counts (item 9) ─────────────────────────────────────
+
+test("a crash is a crash even though the harness said it was not logged in while starting up", async (t) => {
+  const { squid, launch, finished } = await makeRig(t, { stderrAtStart: "You are not logged into Antigravity", turns: [{ steps: [{ text: "half" }, { wait: 60 }, { crash: 9 }] }] });
+  await launch();
+  const run = squid.enqueue();
+
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].error.kind, "HarnessCrashed");
+});
+
+test("what the harness says on stderr during the turn still helps name a crash", async (t) => {
+  const { squid, launch, finished } = await makeRig(t, { turns: [{ steps: [{ stderr: "Error: not logged in, run login" }, { wait: 60 }, { crash: 9 }] }] });
+  await launch();
+  const run = squid.enqueue();
+
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].error.kind, "HarnessNotSignedIn");
 });

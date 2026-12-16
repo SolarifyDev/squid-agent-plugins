@@ -20,7 +20,7 @@ export const fastSettings: Partial<Settings> = { pollSeconds: 1, heartbeatMs: 10
 
 export type Started = { runner: Runner; sessions: HarnessSessions; out: ReturnType<typeof recordingOut>; abort: () => void; stop: () => Promise<RunnerResult>; done: Promise<RunnerResult>; channel: TokenChannel; revokedCalls: number[] };
 
-export async function makeRig(t: { after: (fn: () => unknown) => void }, script: Script, options: { descriptor?: Record<string, unknown>; settings?: Partial<Settings>; idleMs?: number } = {}) {
+export async function makeRig(t: { after: (fn: () => unknown) => void }, script: Script, options: { descriptor?: Record<string, unknown>; settings?: Partial<Settings>; idleMs?: number; startMs?: number; killGraceMs?: number } = {}) {
   const dir = tempDir();
   const harness = writeScript(dir, script);
   const squid = await FakeSquid.start();
@@ -32,7 +32,7 @@ export async function makeRig(t: { after: (fn: () => unknown) => void }, script:
     const channel = await TokenChannel.start();
     const out = recordingOut();
     const api = new SquidApi({ server: over.server ?? squid.url, token: over.token ?? squid.runnerToken, version: "0.1.0" });
-    const sessions = new HarnessSessions({ dataDir: dir, channel, store: new SessionStore(dir), env: () => ({ ...process.env, ...nodeEnv, AWS_SECRET_ACCESS_KEY: "must-not-leak" }), proxy: { command: process.execPath, args: [main] }, origin: api.server.origin, idleMs: options.idleMs, onRefused: (id, tool) => out.event(`refused ${tool}`) });
+    const sessions = new HarnessSessions({ dataDir: dir, channel, store: new SessionStore(dir), env: () => ({ ...process.env, ...nodeEnv, AWS_SECRET_ACCESS_KEY: "must-not-leak" }), proxy: { command: process.execPath, args: [main] }, origin: api.server.origin, idleMs: options.idleMs, startMs: options.startMs, killGraceMs: options.killGraceMs, onRefused: (id, tool) => out.event(`refused ${tool}`) });
     const revokedCalls: number[] = [];
     const runner = new Runner({ api, catalogue, sessions, out, identity: { name: "Test Computer", platform: "test-x64", version: "0.1.0" }, env: () => ({ ...process.env, ...nodeEnv }), settings: { ...fastSettings, ...options.settings, ...over.settings }, onRevoked: () => void revokedCalls.push(Date.now()), ...over.deps });
     const controller = new AbortController();

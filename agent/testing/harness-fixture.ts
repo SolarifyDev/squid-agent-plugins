@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, dirname, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type Script = { loadSession?: boolean; authError?: boolean; failNew?: { code: number; message: string }; turns: { when?: string; once?: boolean; steps: Record<string, unknown>[] }[] };
+export type Script = { loadSession?: boolean; hang?: string; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: { when?: string; once?: boolean; steps: Record<string, unknown>[] }[] };
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const fakeHarnessPath = join(here, "fake-harness.ts");
@@ -36,7 +36,8 @@ export function fakeDescriptor(scriptPath: string, over: Record<string, unknown>
     id: "fake", displayName: "Fake Harness",
     detect: { command: nodeName, versionArgs: ["-e", "console.log('fake 9.9.9')"] },
     acp: { command: nodeName, args: [fakeHarnessPath, "--script", scriptPath] },
-    isolation: { args: ["--isolated", "squid-agent"] },
+    isolation: { args: ["--isolated", "{harnessHome}"] },
+    signIn: { args: ["--login", "--home", "{harnessHome}"] },
     mcp: "stdio",
     systemPrompt: { kind: "meta", path: ["fake", "systemPrompt", "append"] },
     permissions: { mcpTool: { toolName: "call_mcp_tool", serverField: "rawInput.ServerName", toolField: "rawInput.ToolName" } },

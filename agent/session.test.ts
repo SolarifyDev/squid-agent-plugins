@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import { statSync, existsSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HarnessSessions, nudgeText, type OpenRequest } from "./session.ts";
+import { HarnessSessions, StartTimeoutError, nudgeText, type OpenRequest } from "./session.ts";
 import { TokenChannel } from "./channel.ts";
 import { SessionStore } from "./store.ts";
 import { parseDescriptor } from "./catalogue.ts";
 import { AcpExitError } from "./acp.ts";
+import { AbortedError } from "./api.ts";
 import { FakeSquid } from "./testing/fake-squid.ts";
 import { fakeDescriptor, tempDir, writeScript, type Script } from "./testing/harness-fixture.ts";
 
@@ -17,7 +18,7 @@ const posix = process.platform !== "win32";
 const conversation = "6d3b12c0-3864-4209-a0a4-465e41e972e4";
 const secrets = { AWS_SECRET_ACCESS_KEY: "aws-secret-value", GITHUB_TOKEN: "gh-secret-value", ANTHROPIC_API_KEY: "anthropic-secret-value" };
 
-async function rig(t: any, script: Script, over: { idleMs?: number; dir?: string; descriptor?: Record<string, unknown> } = {}) {
+async function rig(t: any, script: Script, over: { idleMs?: number; startMs?: number; killGraceMs?: number; dir?: string; descriptor?: Record<string, unknown> } = {}) {
   const dir = over.dir ?? tempDir();
   const fake = writeScript(dir, script);
   const squid = await FakeSquid.start();
@@ -25,7 +26,7 @@ async function rig(t: any, script: Script, over: { idleMs?: number; dir?: string
   const descriptor = parseDescriptor(fakeDescriptor(fake.script, over.descriptor));
   const run = squid.enqueue();
   squid.queue.length = 0;
-  const sessions = new HarnessSessions({ dataDir: dir, channel, store: new SessionStore(dir), env: () => ({ ...process.env, ...secrets }), proxy: { command: process.execPath, args: [main] }, origin: squid.url, idleMs: over.idleMs });
+  const sessions = new HarnessSessions({ dataDir: dir, channel, store: new SessionStore(dir), env: () => ({ ...process.env, ...secrets }), proxy: { command: process.execPath, args: [main] }, origin: squid.url, idleMs: over.idleMs, startMs: over.startMs, killGraceMs: over.killGraceMs });
   t.after(async () => { await sessions.closeAll(); channel.close(); await squid.stop(); });
 
   const request = (id = conversation): OpenRequest => ({ conversationId: id, descriptor, executable: process.execPath, systemPrompt: "SYS PROMPT", credentials: { runToken: run.runToken, mcpUrl: run.mcpUrl, spaceId: 1 } });
@@ -38,12 +39,15 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // ── Starting a harness (rules 1, 5, 6) ───────────────────────────────
 
 test("the harness starts with its own settings, a short environment, and an empty private working folder", async (t) => {
-  const { fake, sessions, request, dir } = await rig(t, say("hi"));
+  const { fake, sessions, request, dir, descriptor } = await rig(t, say("hi"));
 
   const { live } = await sessions.open(request());
   const start = fake.of("start")[0];
 
-  assert.deepEqual(start.argv.slice(-2), ["--isolated", "squid-agent"]);
+  assert.deepEqual(start.argv.slice(-2), ["--isolated", join(dir, "harness", "fake")]);
+  assert.equal(sessions.harnessHome(descriptor), join(dir, "harness", "fake"));
+  if (posix) assert.equal(statSync(join(dir, "harness", "fake")).mode & 0o777, 0o700);
+  assert.equal(JSON.stringify(start.argv).includes(".gemini"), false, "the person's own directory is not named");
   for (const name of Object.keys(secrets)) assert.equal(name in start.env, false, `${name} leaked into the harness`);
   assert.equal(start.cwd.endsWith(join("work", conversation)) || start.cwd.includes(conversation), true);
   assert.deepEqual(start.cwdEntries, []);
@@ -67,7 +71,7 @@ test("session/new gets the proxy as the only MCP server, named squid, with no to
   const server = params.mcpServers[0];
 
   assert.equal(params.mcpServers.length, 1);
-  assert.equal(server.name, "squid");
+  assert.match(server.name, /^squid-run-[0-9a-f]{8}$/);
   assert.equal(server.command, process.execPath);
   assert.deepEqual(server.args.slice(0, 2), [main, "mcp-proxy"]);
   assert.ok(server.args.includes(channel.address));
@@ -158,7 +162,7 @@ test("opening again after idle starts a new process that loads the stored sessio
 
   assert.equal(again.how, "loaded");
   assert.equal(fake.of("session/load")[0].params.sessionId, first.live.sessionId);
-  assert.equal(fake.of("session/load")[0].params.mcpServers[0].name, "squid");
+  assert.match(fake.of("session/load")[0].params.mcpServers[0].name, /^squid-run-[0-9a-f]{8}$/);
 });
 
 test("after a runner restart (a new object over the same data folder) the session is loaded, not started over", async (t) => {
@@ -476,4 +480,146 @@ test("once a session is released the proxy has no token to give: a tool call the
   assert.equal(results[0].result.content[0].text, "done squid_get_context");
   assert.match(results[1].result.message, /not working on a request/);
   assert.equal(squid.mcp.length, before, "nothing reached Squid after the release");
+});
+
+// ── Isolation of the harness's own directory (item 1) ────────────────
+
+test("the harness's own directory is kept when a session closes, because session/load needs it", async (t) => {
+  const { sessions, request, dir } = await rig(t, say("hi"));
+  await sessions.open(request());
+
+  await sessions.closeAll();
+
+  assert.equal(existsSync(join(dir, "harness", "fake")), true);
+});
+
+// ── A server name nobody configures by hand (item 2) ─────────────────
+
+test("every live session has its own server name, and a tool of another session's name is refused", async (t) => {
+  const { fake, sessions, request } = await rig(t, { turns: [{ steps: [{ permission: { toolCallId: "x1", name: "call_mcp_tool", kind: "execute", title: "MCP Tool a", rawInput: { ServerName: "squid", ToolName: "squid_get_context" } } }, { mcp: { tool: "squid_get_context", id: "c1" } }, { text: "done" }] }] });
+  const a = await sessions.open(request());
+  const b = await sessions.open(request("11111111-1111-4111-8111-111111111111"));
+
+  await a.live.runTurn("go", () => {});
+
+  const names = fake.of("session/new").map((e) => e.params.mcpServers[0].name);
+  assert.equal(new Set(names).size, 2);
+  assert.deepEqual(fake.of("permission").map((p) => p.allowed), [false, true], "the plain name squid is refused, the session's own is allowed");
+  void b;
+});
+
+test("after a restart the session loads with a new server name and its tools are allowed under it", async (t) => {
+  const { fake, sessions, request } = await rig(t, { turns: [{ steps: [{ mcp: { tool: "squid_get_context", id: "c1" } }] }] });
+  const first = await sessions.open(request());
+  await sessions.closeAll();
+
+  const again = await sessions.open(request());
+  const result = await again.live.runTurn("go", () => {});
+
+  const names = [...fake.of("session/new"), ...fake.of("session/load")].map((e) => e.params.mcpServers[0].name);
+  assert.equal(again.how, "loaded");
+  assert.equal(new Set(names).size, 2, "the name changed between sessions");
+  assert.equal(result.stopReason, "end_turn");
+  assert.equal(fake.of("permission").at(-1).allowed, true);
+  void first;
+});
+
+// ── A harness that hangs while starting (item 3) ─────────────────────
+
+for (const method of ["initialize", "session/new"]) {
+  test(`a harness that never answers ${method} is given up on after the start time, killed, and reported as unavailable`, async (t) => {
+    const { sessions, request, fake, dir } = await rig(t, { hang: method, turns: [] }, { startMs: 400 });
+
+    await assert.rejects(sessions.open(request()), StartTimeoutError);
+
+    const pid = fake.of("start")[0].pid;
+    await wait(300);
+    assert.throws(() => process.kill(pid, 0), "the harness process is still alive");
+    assert.deepEqual(existsSync(join(dir, "work")) ? readdirSync(join(dir, "work")) : [], []);
+  });
+}
+
+test("a harness that never answers session/load is given up on too", async (t) => {
+  const { sessions, request, fake } = await rig(t, { hang: "session/load", turns: [{ steps: [{ text: "x" }] }] }, { startMs: 400 });
+  const first = await sessions.open(request());
+  await sessions.closeAll();
+
+  await assert.rejects(sessions.open(request()), StartTimeoutError);
+
+  assert.throws(() => process.kill(fake.of("start").at(-1).pid, 0));
+  void first;
+});
+
+for (const method of ["initialize", "session/new"]) {
+  test(`opening can be aborted while the harness is silent on ${method}: the process is killed at once`, async (t) => {
+    const { sessions, request, fake } = await rig(t, { hang: method, turns: [] }, { startMs: 60_000 });
+    const controller = new AbortController();
+
+    const opening = sessions.open(request(), controller.signal);
+    await wait(300);
+    controller.abort();
+
+    await assert.rejects(opening, AbortedError);
+    await wait(300);
+    assert.throws(() => process.kill(fake.of("start")[0].pid, 0));
+  });
+}
+
+test("a start time of 60 seconds is the default", () => {
+  assert.equal(StartTimeoutError.defaultMs, 60_000);
+});
+
+// ── Killing really kills, with everything the harness started (item 4) ─
+
+test("a harness that ignores SIGTERM is killed after the grace period, and so is whatever it started", async (t) => {
+  const { sessions, request, fake } = await rig(t, { ignoreTerm: true, stray: true, turns: [{ steps: [{ mcp: { tool: "squid_get_context", id: "c1" } }] }] }, { killGraceMs: 300 });
+  const { live } = await sessions.open(request());
+  await live.runTurn("go", () => {});
+  const pids = [fake.of("start")[0].pid, fake.of("stray-start")[0].pid, fake.of("mcp-start")[0].pid];
+
+  const started = Date.now();
+  await live.close();
+  await wait(200);
+
+  assert.ok(Date.now() - started < 5000, "close waited without limit");
+  for (const pid of pids) assert.throws(() => process.kill(pid, 0), `process ${pid} survived`);
+});
+
+test("closing waits for the exit only for a limited time", async (t) => {
+  const { sessions, request } = await rig(t, { ignoreTerm: true, turns: [] }, { killGraceMs: 200 });
+  const { live } = await sessions.open(request());
+
+  const started = Date.now();
+  await live.close();
+
+  assert.ok(Date.now() - started < 4000);
+});
+
+// ── Open and idle close do not race (item 6) ─────────────────────────
+
+test("a run that arrives while an idle session is still closing waits for it and gets a folder that stays", async (t) => {
+  const { sessions, request } = await rig(t, { ignoreTerm: true, turns: [{ steps: [{ text: "x" }] }] }, { idleMs: 50, killGraceMs: 500 });
+  const first = await sessions.open(request());
+  sessions.release(first.live);
+  await wait(150);
+
+  const second = await sessions.open(request());
+  await wait(1200);
+
+  assert.notEqual(second.live, first.live);
+  assert.equal(existsSync(second.live.workdir), true, "the closing of the old session removed the new session's folder");
+});
+
+// ── Which stderr counts (item 9) ─────────────────────────────────────
+
+test("only what the harness wrote to stderr since the turn began is considered", async (t) => {
+  const { sessions, request } = await rig(t, { stderrAtStart: "You are not logged into Antigravity", turns: [{ steps: [{ stderr: "later line" }, { wait: 150 }] }] });
+  const { live } = await sessions.open(request());
+  await wait(100);
+  assert.match(live.stderrTail, /not logged into/, "before any turn the start-up output is what there is");
+
+  await live.runTurn("go", () => {});
+
+  assert.doesNotMatch(live.stderrTail, /not logged into/);
+  assert.match(live.stderrTail, /later line/);
 });
