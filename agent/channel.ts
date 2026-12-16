@@ -69,6 +69,8 @@ export class TokenChannel {
   private onConnection(socket: Socket): void {
     const lines = createInterface({ input: socket });
     socket.on("error", () => {});
+    // readline passes its input's errors on to its own listeners, and one with none would throw.
+    lines.on("error", () => {});
     socket.setTimeout(10_000, () => socket.destroy());
 
     let entry: { tools: Set<string> } | undefined;

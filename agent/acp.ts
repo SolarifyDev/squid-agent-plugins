@@ -48,7 +48,10 @@ export class AcpClient {
       this.child.on("close", (code, signal) => this.end(new AcpExitError(`the harness exited (${code ?? signal})`), resolve, code, signal));
     });
 
-    createInterface({ input: this.child.stdout!, crlfDelay: Infinity }).on("line", (line) => this.onLine(line));
+    const lines = createInterface({ input: this.child.stdout!, crlfDelay: Infinity });
+    lines.on("line", (line) => this.onLine(line));
+    // readline passes its input's errors on to its own listeners, and one with none would throw (killing a process group can reset the pipe).
+    lines.on("error", () => {});
     this.child.stderr!.on("data", (chunk) => {
       this.stderrTotal += String(chunk).length;
       this.stderr = (this.stderr + chunk).slice(-stderrKeep);

@@ -57,6 +57,7 @@ function connectChannel(address: string, nonce: string, state: State, onClosed: 
     let welcomed = false;
 
     socket.on("error", (error) => reject(new UsageError(`could not reach the runner: ${error.message}`)));
+    lines.on("error", () => {});
     socket.on("close", () => (welcomed ? onClosed() : reject(new UsageError("the runner did not accept this proxy"))));
     socket.on("connect", () => socket.write(`${JSON.stringify({ hello: nonce })}\n`));
 
