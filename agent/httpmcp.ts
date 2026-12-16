@@ -1,0 +1,121 @@
+// A second way for a harness to reach Squid's tools: a loopback HTTP MCP server, for tools that do not start a stdio proxy (GitHub Copilot's ACP mode
+// rejects every MCP server that is not http or sse). It does exactly what the stdio proxy does, with the same core: the run token stays in the runner
+// and never reaches the harness, the elicitation capability is removed, the server is fixed (the paired one), and it works only while the session has a run.
+//
+// What it adds is a door that has to be kept shut:
+// - it listens on 127.0.0.1 only, on a random port, one server for the whole runner;
+// - every session has its own 256-bit secret, sent in a header (ACP http servers carry headers), never in the URL, compared in constant time;
+// - only POST /mcp is answered, everything else (a wrong path, a wrong method, a missing or wrong secret) is 404;
+// - a request with an Origin header (a web page) or a Host other than 127.0.0.1:<port> (DNS rebinding) is refused;
+// - a body is limited in size, and a secret stops working when its session closes.
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { createSession, forward, isInitialize, type Reply, type Session } from "../bridge/forwarding.ts";
+import { hooksFor, withoutElicitation, type State } from "./proxy.ts";
+import type { Link } from "./channel.ts";
+
+export const sessionHeader = "x-squid-session";
+const maxBody = 4 * 1024 * 1024;
+
+type Registered = { digest: Buffer; origin: string; link: Link; state: State; session: Session };
+export type Registration = { url: string; headers: { name: string; value: string }[]; close: () => void };
+
+const digestOf = (value: string) => createHash("sha256").update(value).digest();
+
+function notFound(res: ServerResponse): void {
+  res.writeHead(404, { "Content-Type": "application/json" }).end("{}");
+}
+
+async function readBody(req: IncomingMessage): Promise<string | undefined> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > maxBody) return undefined;
+    chunks.push(chunk as Buffer);
+  }
+
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export class LocalMcpServer {
+  readonly port: number;
+  readonly address = "127.0.0.1";
+  private readonly server: Server;
+  private readonly sessions = new Set<Registered>();
+
+  private constructor(server: Server, port: number) {
+    this.server = server;
+    this.port = port;
+  }
+
+  static async start(): Promise<LocalMcpServer> {
+    let self: LocalMcpServer | undefined;
+    const server = createServer((req, res) => void self?.handle(req, res).catch(() => res.headersSent || notFound(res)));
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    self = new LocalMcpServer(server, (server.address() as AddressInfo).port);
+    return self;
+  }
+
+  // `origin` is the paired server's origin: the only place the run token is ever sent.
+  register(link: Link, origin: string): Registration {
+    const secret = randomBytes(32).toString("hex");
+    const state: State = { get current() { return link.credentials; }, secrets: [], report: (tools) => tools.forEach((tool) => link.tools.add(tool)) } as State;
+    const entry: Registered = { digest: digestOf(secret), origin, link, state, session: createSession() };
+    this.sessions.add(entry);
+
+    return { url: `http://127.0.0.1:${this.port}/mcp`, headers: [{ name: sessionHeader, value: secret }], close: () => void this.sessions.delete(entry) };
+  }
+
+  close(): void {
+    this.sessions.clear();
+    this.server.close();
+    this.server.closeAllConnections?.();
+  }
+
+  // Constant time over the whole list: neither which session nor how much of a secret matched is visible.
+  private find(secret: string | undefined): Registered | undefined {
+    const given = digestOf(secret ?? "");
+    let found: Registered | undefined;
+
+    for (const entry of this.sessions) if (timingSafeEqual(entry.digest, given) && !found) found = entry;
+    return secret === undefined ? undefined : found;
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const entry = this.find(typeof req.headers[sessionHeader] === "string" ? (req.headers[sessionHeader] as string) : undefined);
+    if (req.method !== "POST" || req.url !== "/mcp" || !entry) return notFound(res);
+
+    // A web page in the person's browser can reach 127.0.0.1 too: it sends an Origin, and DNS rebinding changes the Host.
+    if (req.headers.origin !== undefined || req.headers.host !== `127.0.0.1:${this.port}`) return void res.writeHead(403).end();
+
+    const text = await readBody(req);
+    if (text === undefined) return void res.writeHead(413).end();
+
+    entry.link.markConnected();
+    await this.serve(entry, text, res);
+  }
+
+  private async serve(entry: Registered, text: string, res: ServerResponse): Promise<void> {
+    let message: Reply;
+    try {
+      message = JSON.parse(text) as Reply;
+    } catch {
+      return void res.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "not JSON" } }));
+    }
+
+    if (entry.link.credentials && !entry.state.secrets.includes(entry.link.credentials.runToken)) entry.state.secrets.push(entry.link.credentials.runToken);
+
+    const replies: Reply[] = [];
+    const hooks = { ...hooksFor(entry.origin, entry.state, () => entry.session.protocolVersion), write: (reply: Reply) => void replies.push(reply), diagnostic: () => {} };
+    const task = forward(hooks, entry.session, withoutElicitation(message));
+    if (isInitialize(message)) entry.session.initializing = task;
+    await task;
+
+    if (replies.length === 0) return void res.writeHead(202).end();
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(Array.isArray(message) ? replies.flat() : replies[0]));
+  }
+}

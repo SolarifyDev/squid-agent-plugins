@@ -24,6 +24,8 @@ export type Descriptor = {
   id: string;
   kind: Kind;
   displayName: string;
+  // How the harness reaches Squid's tools: a stdio proxy it starts (default), or the runner's loopback HTTP server (for a tool that only takes http MCP servers).
+  mcp: "stdio" | "http";
   detect: { command: string; versionArgs: string[]; versionPattern: RegExp; fallbackPaths: string[] };
   acp: { command: string; args: string[] };
   // The tool's own switches to keep the person's settings out; `privateHome` points HOME and every per-user folder into {harnessHome}.
@@ -141,7 +143,7 @@ export function parseDescriptor(source: unknown, kind: Kind = "known"): Descript
   const localTools = raw.localTools === undefined ? {} : object(id, raw.localTools, "localTools");
   const checked = raw.checked === undefined ? undefined : object(id, raw.checked, "checked");
   const capabilities = raw.capabilities === undefined ? {} : object(id, raw.capabilities, "capabilities");
-  if (raw.mcp !== "stdio" && raw.mcp !== undefined) fail(id, `"mcp" must be "stdio": only stdio MCP is supported`);
+  if (raw.mcp !== "stdio" && raw.mcp !== "http" && raw.mcp !== undefined) fail(id, `"mcp" must be "stdio" or "http"`);
 
   const acpArgs = strings(id, acp.args, "acp.args");
   const isolationArgs = strings(id, isolation.args ?? [], "isolation.args");
@@ -172,6 +174,7 @@ export function parseDescriptor(source: unknown, kind: Kind = "known"): Descript
     },
     acp: { command: text(id, acp.command, "acp.command"), args: acpArgs },
     kind,
+    mcp: raw.mcp === "http" ? "http" : "stdio",
     isolation: { args: isolationArgs, env: isolationEnv, privateHome, files: isolationFiles },
     localTools: { args: toolArgs, env: toolEnv, files: toolFiles, meta: localTools.meta === undefined ? undefined : object(id, localTools.meta, "localTools.meta"), unswitchable: typeof localTools.unswitchable === "string" ? localTools.unswitchable : undefined },
     signIn,

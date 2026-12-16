@@ -8,16 +8,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
+import { LocalMcpServer } from "./httpmcp.ts";
 
 export type Credentials = { runToken: string; mcpUrl: string; spaceId: number };
 // `tools` are the tool names the proxy has seen the server list (filled in by the proxy over the channel): a harness may only call those.
-export type Link = { nonce: string; tools: Set<string>; setCredentials: (credentials: Credentials | null) => void; close: () => void };
+// `credentials`: what the run holds now (null between runs). `connected`: the harness has reached the proxy (stdio: it said hello; http: it made a request).
+export type Link = { nonce: string; tools: Set<string>; credentials: Credentials | null; connected: boolean; markConnected: () => void; setCredentials: (credentials: Credentials | null) => void; close: () => void };
 
 export class TokenChannel {
   readonly address: string;
   private readonly server: Server;
   private readonly dir: string | undefined;
-  private readonly links = new Map<string, { current: Credentials | null; socket?: Socket; tools: Set<string> }>();
+  private readonly links = new Map<string, { current: Credentials | null; socket?: Socket; tools: Set<string>; connected: boolean }>();
+  private httpServer: Promise<LocalMcpServer> | undefined;
 
   private constructor(server: Server, address: string, dir: string | undefined) {
     this.server = server;
@@ -40,12 +43,19 @@ export class TokenChannel {
 
   register(): Link {
     const nonce = randomBytes(24).toString("hex");
-    const entry: { current: Credentials | null; socket?: Socket; tools: Set<string> } = { current: null, tools: new Set() };
+    const entry: { current: Credentials | null; socket?: Socket; tools: Set<string>; connected: boolean } = { current: null, tools: new Set(), connected: false };
     this.links.set(nonce, entry);
 
     return {
       nonce,
       tools: entry.tools,
+      get credentials() {
+        return entry.current;
+      },
+      get connected() {
+        return entry.connected;
+      },
+      markConnected: () => void (entry.connected = true),
       setCredentials: (credentials) => {
         entry.current = credentials;
         const socket = entry.socket;
@@ -59,7 +69,14 @@ export class TokenChannel {
     };
   }
 
+  // The loopback HTTP server for harnesses that cannot start a stdio proxy: one for the whole runner, started when the first session needs it.
+  http(): Promise<LocalMcpServer> {
+    this.httpServer ??= LocalMcpServer.start();
+    return this.httpServer;
+  }
+
   close(): void {
+    void this.httpServer?.then((server) => server.close());
     for (const entry of this.links.values()) entry.socket?.destroy();
     this.links.clear();
     this.server.close();
@@ -97,6 +114,7 @@ export class TokenChannel {
     if (!entry || entry.socket) return void socket.destroy();
 
     entry.socket = socket;
+    entry.connected = true;
     socket.setTimeout(0);
     socket.on("close", () => {
       if (entry.socket === socket) entry.socket = undefined;

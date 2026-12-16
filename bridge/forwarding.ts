@@ -22,6 +22,8 @@ export type Hooks = {
   diagnostic: (text: string) => void;
   // A message the server sent that must not reach the harness (returns true when it handled it).
   intercept?: (message: Message) => boolean;
+  // Where a reply goes: stdout by default (a stdio bridge); an HTTP response for a bridge that serves HTTP.
+  write?: (reply: Reply) => void;
 };
 
 export const serverError = -32000;
@@ -144,7 +146,7 @@ export async function forward(hooks: Hooks, session: Session, message: Reply): P
     const kept = messagesOf(reply).filter((m) => !hooks.intercept?.(m));
 
     kept.forEach((m) => pending.delete(m.id as JsonRpcId));
-    if (kept.length > 0) writeMessage(Array.isArray(reply) ? kept : kept[0]);
+    if (kept.length > 0) (hooks.write ?? writeMessage)(Array.isArray(reply) ? kept : kept[0]);
   };
 
   try {
@@ -155,10 +157,10 @@ export async function forward(hooks: Hooks, session: Session, message: Reply): P
     hooks.diagnostic(`${failure} (${(error as Error).message})`);
   }
 
-  for (const id of pending) writeMessage(errorReply(id, serverError, failure, hooks.redact));
+  for (const id of pending) (hooks.write ?? writeMessage)(errorReply(id, serverError, failure, hooks.redact));
 }
 
-function isInitialize(message: Reply): boolean {
+export function isInitialize(message: Reply): boolean {
   return messagesOf(message).some((m) => m.method === "initialize");
 }
 

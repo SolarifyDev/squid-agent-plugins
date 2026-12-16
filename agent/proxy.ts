@@ -48,7 +48,7 @@ export function withoutElicitation(reply: Reply): Reply {
 
 // ── The runner's channel ─────────────────────────────────────────────
 
-type State = { current: Credentials | null; secrets: string[]; report?: (tools: string[]) => void };
+export type State = { current: Credentials | null; secrets: string[]; report?: (tools: string[]) => void };
 
 function connectChannel(address: string, nonce: string, state: State, onClosed: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -79,7 +79,8 @@ function connectChannel(address: string, nonce: string, state: State, onClosed: 
 
 // ── Forwarding ───────────────────────────────────────────────────────
 
-function hooksFor(origin: string, state: State, protocolVersion: () => string | undefined): Hooks {
+// The core both transports share: what is forwarded where, with which token, what the harness may and may not hear.
+export function hooksFor(origin: string, state: State, protocolVersion: () => string | undefined): Hooks {
   const redact = (text: string) => redactSecrets(state.secrets, text);
   const post = (message: Reply, credentials = state.current) => send(origin, credentials, message, protocolVersion());
 

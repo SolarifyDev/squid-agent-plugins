@@ -14,7 +14,8 @@ import { AbortedError } from "./api.ts";
 import type { Credentials, Link, TokenChannel } from "./channel.ts";
 import type { SessionStore } from "./store.ts";
 
-export type OpenRequest = { conversationId: string; descriptor: Descriptor; executable: string; systemPrompt: string; credentials: Credentials };
+// `transport`: how the harness reaches Squid's tools; the descriptor's own when not given.
+export type OpenRequest = { conversationId: string; descriptor: Descriptor; executable: string; systemPrompt: string; credentials: Credentials; transport?: "stdio" | "http" };
 export type Opened = { live: LiveSession; how: "reused" | "loaded" | "new" };
 export type TurnResult = { stopReason: string; usage: { inputTokens: number; outputTokens: number } | null };
 export type SessionsDeps = {
@@ -29,6 +30,8 @@ export type SessionsDeps = {
   killGraceMs?: number;
   // The nudge after a refusal says what exists here; the safety check must not lead the tool, so it turns it off.
   nudge?: boolean;
+  // The transport a harness uses at run time (the check records which one worked); the descriptor's own when not given.
+  transportFor?: (descriptor: Descriptor) => "stdio" | "http";
   onRefused?: (conversationId: string, toolName: string) => void;
 };
 
@@ -114,6 +117,10 @@ export class LiveSession {
   // What the harness wrote to stderr since the current (or last) turn began; before any turn, since it started.
   get stderrTail(): string {
     return this.acp.stderrSince(this.turnMark);
+  }
+
+  get proxyConnected(): boolean {
+    return this.link.connected;
   }
 
   get supportsLoad(): boolean {
@@ -284,8 +291,15 @@ export class LiveSession {
     else this.acp.kill();
   }
 
+  private readonly closers: (() => void)[] = [];
+
+  onClose(action: () => void): void {
+    this.closers.push(action);
+  }
+
   async close(): Promise<void> {
     clearTimeout(this.idleTimer);
+    for (const action of this.closers) action();
     this.link.close();
     this.acp.kill();
     await Promise.race([this.acp.exited, new Promise((resolve) => setTimeout(resolve, this.killWaitMs).unref?.())]);
@@ -396,7 +410,8 @@ export class HarnessSessions {
     link.setCredentials(request.credentials);
     await live.start(this.launch(request, workdir), link);
 
-    const how = await live.openSession(this.mcpServers(link, live.serverName), request.systemPrompt, this.storedFor(request));
+    const transport = request.transport ?? this.deps.transportFor?.(request.descriptor) ?? request.descriptor.mcp;
+    const how = await live.openSession(await this.mcpServers(link, live, transport), request.systemPrompt, this.storedFor(request));
     this.deps.store.set(request.conversationId, { harness: request.descriptor.id, sessionId: live.sessionId });
     return how;
   }
@@ -410,9 +425,16 @@ export class HarnessSessions {
     return buildLaunch({ dataDir: this.deps.dataDir, env: this.deps.env(), descriptor: request.descriptor, executable: request.executable, cwd: workdir, killGraceMs: this.killGraceMs });
   }
 
-  private mcpServers(link: Link, name: string): unknown[] {
+  // The MCP server the harness is given, under the session's own random name: a stdio proxy it starts, or the runner's loopback HTTP server with this session's secret.
+  private async mcpServers(link: Link, live: LiveSession, transport: "stdio" | "http"): Promise<unknown[]> {
+    if (transport === "http") {
+      const registration = (await this.deps.channel.http()).register(link, this.deps.origin);
+      live.onClose(registration.close);
+      return [{ type: "http", name: live.serverName, url: registration.url, headers: registration.headers }];
+    }
+
     const { command, args } = this.deps.proxy;
-    return [{ name, command, args: [...args, "mcp-proxy", "--socket", this.deps.channel.address, "--origin", this.deps.origin, "--nonce", link.nonce], env: [] }];
+    return [{ name: live.serverName, command, args: [...args, "mcp-proxy", "--socket", this.deps.channel.address, "--origin", this.deps.origin, "--nonce", link.nonce], env: [] }];
   }
 
   private drop(key: string, live: LiveSession): Promise<void> {

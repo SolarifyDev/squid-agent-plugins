@@ -80,16 +80,37 @@ async function requestPermission(sessionId: string, toolCall: Record<string, unk
 
 // ── The Squid MCP server (the runner's stdio proxy) ──────────────────
 
+let httpServer: any;
+
+// Either a stdio server started as the config says, or an HTTP server called with the headers the config gives (what a tool that only takes http servers does).
 function startMcp(config: any): void {
+  if (config.type === "http") {
+    httpServer = config;
+    mcp = { child: undefined as any, send: (m) => void postHttp(m), next: async () => undefined };
+    log({ event: "mcp-start", transport: "http", url: config.url, headerNames: (config.headers ?? []).map((h: any) => h.name) });
+    return;
+  }
+
   const env = { ...process.env, ...Object.fromEntries((config.env ?? []).map((e: any) => [e.name, e.value])) };
   const child = spawn(config.command, config.args, { env, stdio: ["pipe", "pipe", "pipe"] });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   child.stderr.on("data", (chunk) => log({ event: "mcp-stderr", text: String(chunk).slice(0, 500) }));
   mcp = { child, send: (m) => child.stdin.write(`${JSON.stringify(m)}\n`), next: async () => JSON.parse((await lines.next()).value) };
-  log({ event: "mcp-start", pid: child.pid, command: config.command, args: config.args, env: config.env });
+  log({ event: "mcp-start", transport: "stdio", pid: child.pid, command: config.command, args: config.args, env: config.env });
+}
+
+async function postHttp(message: any): Promise<any> {
+  const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...Object.fromEntries((httpServer.headers ?? []).map((h: any) => [h.name, h.value])) };
+  const response = await fetch(httpServer.url, { method: "POST", headers, body: JSON.stringify(message) });
+  const text = await response.text();
+  if (!response.ok) return { jsonrpc: "2.0", id: message.id, error: { code: -32000, message: `HTTP ${response.status}` } };
+
+  return text ? JSON.parse(text) : undefined;
 }
 
 async function mcpRequest(id: number, method: string, params: unknown): Promise<any> {
+  if (httpServer) return postHttp({ jsonrpc: "2.0", id, method, params });
+
   mcp!.send({ jsonrpc: "2.0", id, method, params });
 
   for (;;) {
