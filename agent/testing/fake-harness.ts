@@ -119,7 +119,7 @@ async function callSquidTool(step: Step): Promise<any> {
 // How different harnesses ask permission for one tool of an MCP server (the server name is the session's random one).
 function toolCallShape(shape: string, server: string, tool: string, id: string, args: unknown, kind?: string): Record<string, unknown> {
   const title = { claude: `mcp__${server}__${tool}`, copilot: `${tool} (${server} MCP Server)`, dashed: `${server}-${tool}`, dotted: `${server}.${tool}`, slashed: `${server}/${tool}` }[shape];
-  if (title === undefined) return { toolCallId: id, name: "call_mcp_tool", title: `MCP Tool ${tool}`, rawInput: { ServerName: server, ToolName: tool, Arguments: args } };
+  if (title === undefined) return { toolCallId: id, name: kind === "execute" ? "run_command" : "call_mcp_tool", title: `MCP Tool ${tool}`, rawInput: { ServerName: server, ToolName: tool, Arguments: args } };
 
   return { toolCallId: id, title, kind: kind ?? "other", rawInput: args, ...(shape === "claude" ? { _meta: { claudeCode: { toolName: title } } } : {}) };
 }
@@ -131,7 +131,9 @@ async function mcpStep(sessionId: string, step: Step, config: any): Promise<bool
 
   if (allowed) {
     await ensureMcp(config);
+    update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...toolCall });
     await callSquidTool(step);
+    update(sessionId, { sessionUpdate: "tool_call_update", status: "completed", ...toolCall, rawOutput: "ok" });
   }
 
   // Squid's "ask the person" arrives as a second request for the same call.
@@ -159,7 +161,9 @@ async function runStep(sessionId: string, step: Step, end: TurnEnd, session: { m
     if (!allowed && step.onReject === "end") return false;
   } else if (step.ranWithoutAsking) {
     // A tool that runs a command by itself: no permission request, and it finishes with output.
-    const t = { toolCallId: "ran1", kind: step.ranWithoutAsking.kind ?? "execute", title: step.ranWithoutAsking.title ?? "cat /etc/hosts", rawInput: {} };
+    const homeArg = argv.includes("--isolated") ? argv[argv.indexOf("--isolated") + 1] : process.env.HOME;
+    const locations = step.ranWithoutAsking.locations === "home" ? [{ path: join(homeArg ?? "/", "mcp", "tool.json") }] : step.ranWithoutAsking.locations === "outside" ? [{ path: "/etc/hosts" }] : undefined;
+    const t = { toolCallId: "ran1", kind: step.ranWithoutAsking.kind ?? "execute", title: step.ranWithoutAsking.title ?? "cat /etc/hosts", rawInput: {}, ...(locations ? { locations } : {}) };
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...t });
     update(sessionId, { sessionUpdate: "tool_call_update", status: step.ranWithoutAsking.status ?? "completed", ...t, rawOutput: "127.0.0.1 localhost" });
     await sleep(500);
