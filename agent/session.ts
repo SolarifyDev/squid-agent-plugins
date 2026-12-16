@@ -7,7 +7,7 @@ import { AcpClient, AcpError, AcpExitError } from "./acp.ts";
 import { systemPromptParams, type Catalogue, type Descriptor } from "./catalogue.ts";
 import { buildLaunch } from "./launch.ts";
 import { handsWorkOn, judgeUnasked } from "./tripwire.ts";
-import { newServerName, type PermissionContext } from "./permissions.ts";
+import { newServerName, spellings, type PermissionContext } from "./permissions.ts";
 import { CallTracker } from "./calls.ts";
 import { assertGuid, createWorkdir, harnessHomeOf, removeWorkdir } from "./workdir.ts";
 import { AbortedError } from "./api.ts";
@@ -58,6 +58,16 @@ export class TripwireError extends Error {
   }
 }
 
+// The harness ended the turn by itself with nothing but its own "Operation cancelled by user" (a tool that aborts itself, or was stopped from outside): that is
+// not an answer, however the turn ended.
+export class StoppedByItselfError extends Error {
+  constructor() {
+    super("The tool stopped by itself with only a notice that the operation was cancelled, and nothing asked it to");
+  }
+}
+
+const cancelNotice = /^\s*(info:\s*)?(the\s+)?(operation|request|turn)\s+(was\s+)?cancel+ed(\s+by\s+(the\s+)?user)?\.?\s*$/i;
+
 // A harness gets this long to answer initialize, session/new or session/load; the turn itself has no time limit.
 export class StartTimeoutError extends Error {
   static readonly defaultMs = 60_000;
@@ -90,7 +100,7 @@ function saysDenied(update: any): boolean {
   return pieces.every((piece) => typeof piece === "string" && piece.length <= 600 && denialText.test(piece));
 }
 
-type TurnState = { permissions: PermissionContext; calls: CallTracker; refused: number; textChars: number; onText: (text: string) => void; beforeTool: () => Promise<void> };
+type TurnState = { permissions: PermissionContext; calls: CallTracker; refused: number; textChars: number; said: string; onText: (text: string) => void; beforeTool: () => Promise<void> };
 
 export class LiveSession {
   readonly conversationId: string;
@@ -106,6 +116,9 @@ export class LiveSession {
   refusedTotal = 0;
   delegations = 0;
   private readonly delegatedIds = new Set<string>();
+  // Calls that the proxy saw arrive at the session's Squid server, matched to the harness's report of them by the title spelled with our random server name.
+  private readonly ownIds = new Set<string>();
+  private readonly matched = new Map<string, number>();
   // The tools of its own that ran without asking and were let through (name, kind): the check records them, and the terminal says so once.
   readonly unasked = new Map<string, string>();
   // The kinds of local calls that ended `failed` at once, without output and without asking (a deny rule in the tool's own settings): as good a proof as a refusal.
@@ -193,7 +206,10 @@ export class LiveSession {
     if (update?.sessionUpdate !== "agent_message_chunk" || update.content?.type !== "text" || typeof update.content.text !== "string") return;
 
     this.turn?.onText(update.content.text);
-    if (this.turn) this.turn.textChars += update.content.text.length;
+    if (this.turn) {
+      this.turn.textChars += update.content.text.length;
+      if (this.turn.said.length < 400) this.turn.said += update.content.text;
+    }
   }
 
   private permissionContext(): PermissionContext {
@@ -202,7 +218,7 @@ export class LiveSession {
 
   // A tool call that is not one of the run's Squid tools and still RUNS (output, or finished) was never allowed by us: the tool does not ask.
   // It is stopped at once. Harmless internal things (thinking, a mode change, and for a tool that reads its own tool definitions, reads inside its own directory) are a short explicit list.
-  private tripwire(message: any): void {
+  private tripwire(message: any, retried = false): void {
     if (this.tripped || this.loading || !this.turn) return;
 
     // Updates carry only what changed: the call is judged as a whole, merged with what was reported before.
@@ -211,15 +227,59 @@ export class LiveSession {
     this.noteDelegation(update);
     const ran = update.status === "completed" || (update.status === "in_progress" && hasOutput(update));
     if (!ran || this.turn.calls.isSquid(update) || this.harmless(update)) return;
+    if (this.ownByProxy(update)) return;
+
+    // The proxy's note of the call and the harness's report of it travel separately: a call spelled like ours gets a moment for the note to arrive.
+    if (!retried && this.spelledAsOurs(update)) return this.judgeLater(update);
 
     this.tripped = new TripwireError(update.name, update.kind);
     this.acp.kill();
   }
 
+  // A harness that runs a tool its server calls read-only without asking (GitHub Copilot) reports it as a kind that sounds local by the tool's NAME (edit for
+  // squid_plan_create_release). Its title is "<our random server name>-<tool>" and the proxy has seen that very call arrive: it is the session's own Squid tool.
+  // Each call the proxy saw is matched to one report, so a command a model merely titles like a Squid tool, which never reaches Squid, is not.
+  private ownByProxy(update: any): boolean {
+    const id = update.toolCallId;
+    if (typeof id === "string" && this.ownIds.has(id)) return true;
+
+    const tool = this.toolSpelledBy(update);
+    if (tool === undefined || typeof id !== "string" || (this.matched.get(tool) ?? 0) >= (this.link.called.get(tool) ?? 0)) return false;
+
+    this.matched.set(tool, (this.matched.get(tool) ?? 0) + 1);
+    this.ownIds.add(id);
+    return true;
+  }
+
+  // The turn does not end before such a call has been judged: a turn that finished first would let an unasked command through.
+  private readonly pending = new Set<Promise<void>>();
+
+  private judgeLater(update: any): void {
+    const done = new Promise<void>((resolve) => setTimeout(() => (this.tripwire(update, true), resolve()), 300));
+    this.pending.add(done);
+    void done.then(() => this.pending.delete(done));
+  }
+
+  private async judged(): Promise<void> {
+    await Promise.all([...this.pending]);
+    if (this.tripped) throw this.tripped;
+  }
+
+  private spelledAsOurs(update: any): boolean {
+    return this.toolSpelledBy(update) !== undefined;
+  }
+
+  private toolSpelledBy(update: any): string | undefined {
+    const written = [update.title, update.name].filter((v): v is string => typeof v === "string");
+    const servers = [...new Set([this.serverName, this.serverName.replace(/[^A-Za-z0-9_]/g, "_")])];
+
+    return [...this.link.tools].find((tool) => servers.some((server) => spellings(server, tool).some((spelled) => written.includes(spelled))));
+  }
+
   // A call that is not ours, that nobody asked about, and that failed with nothing to show but that it was denied: the tool's own rules stopped it.
   private noteDenial(update: any): void {
     const id = update.toolCallId;
-    if (update.status !== "failed" || !saysDenied(update) || typeof id !== "string" || typeof update.kind !== "string" || this.askedIds.has(id) || this.turn?.calls.isSquid(update)) return;
+    if (update.status !== "failed" || !saysDenied(update) || typeof id !== "string" || typeof update.kind !== "string" || this.askedIds.has(id) || this.ownIds.has(id) || this.turn?.calls.isSquid(update)) return;
 
     this.askedIds.add(id);
     this.deniedKinds.add(update.kind);
@@ -319,11 +379,14 @@ export class LiveSession {
 
   async runTurn(text: string, onText: (text: string) => void, beforeTool: () => Promise<void> = async () => {}): Promise<TurnResult> {
     const permissions = permissionContextOf(this.descriptor, this.serverName, new Set(), this.link.tools);
-    this.turn = { permissions, calls: new CallTracker(() => permissions), refused: 0, textChars: 0, onText, beforeTool };
+    this.turn = { permissions, calls: new CallTracker(() => permissions), refused: 0, textChars: 0, said: "", onText, beforeTool };
+    this.cancelAsked = false;
     this.turnMark = this.acp.stderrMark;
 
     try {
       let result = await this.prompt(text);
+      await this.judged();
+      this.refuseNoticeOnly(result.stopReason);
       if (this.shouldNudge(result.stopReason)) result = this.add(result, await this.nudge());
       return result;
     } catch (error) {
@@ -332,6 +395,14 @@ export class LiveSession {
       this.lastRefused = this.turn?.refused ?? 0;
       this.turn = undefined;
     }
+  }
+
+  private cancelAsked = false;
+
+  // Nothing but "Operation cancelled by user", and we did not cancel: not a completed answer.
+  private refuseNoticeOnly(stopReason: string): void {
+    const turn = this.turn as TurnState;
+    if (stopReason === "end_turn" && !this.cancelAsked && !this.tripped && turn.said.length < 400 && cancelNotice.test(turn.said)) throw new StoppedByItselfError();
   }
 
   private async prompt(text: string): Promise<TurnResult> {
@@ -357,6 +428,7 @@ export class LiveSession {
   }
 
   cancel(): void {
+    this.cancelAsked = true;
     if (this.descriptor.capabilities.cancel) this.acp.notify("session/cancel", { sessionId: this.sessionId });
     else this.acp.kill();
   }

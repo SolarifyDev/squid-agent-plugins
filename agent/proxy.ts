@@ -48,7 +48,7 @@ export function withoutElicitation(reply: Reply): Reply {
 
 // ── The runner's channel ─────────────────────────────────────────────
 
-export type State = { current: Credentials | null; secrets: string[]; report?: (tools: string[]) => void };
+export type State = { current: Credentials | null; secrets: string[]; report?: (tools: string[]) => void; reportCall?: (tool: string) => void };
 
 function connectChannel(address: string, nonce: string, state: State, onClosed: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -66,6 +66,7 @@ function connectChannel(address: string, nonce: string, state: State, onClosed: 
       if (message.ok) {
         welcomed = true;
         state.report = (tools) => void socket.write(`${JSON.stringify({ tools })}\n`);
+        state.reportCall = (called) => void socket.write(`${JSON.stringify({ called })}\n`);
         return resolve();
       }
 
@@ -79,13 +80,21 @@ function connectChannel(address: string, nonce: string, state: State, onClosed: 
 
 // ── Forwarding ───────────────────────────────────────────────────────
 
+// The runner is told which tool the harness called, before the call goes to Squid: that is how it knows a call the harness never asked about is Squid's.
+function noteToolCall(state: State, message: Reply): void {
+  for (const m of Array.isArray(message) ? message : [message]) {
+    const name = (m as { method?: string; params?: { name?: unknown } }).params?.name;
+    if (m.method === "tools/call" && typeof name === "string") state.reportCall?.(name);
+  }
+}
+
 // The core both transports share: what is forwarded where, with which token, what the harness may and may not hear.
 export function hooksFor(origin: string, state: State, protocolVersion: () => string | undefined): Hooks {
   const redact = (text: string) => redactSecrets(state.secrets, text);
   const post = (message: Reply, credentials = state.current) => send(origin, credentials, message, protocolVersion());
 
   return {
-    post: (message) => post(message),
+    post: (message) => (noteToolCall(state, message), post(message)),
     redact,
     diagnostic: (text) => process.stderr.write(`squid-agent mcp-proxy: ${redact(text)}\n`),
     describeFailure: (error) => {

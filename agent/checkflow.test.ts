@@ -19,7 +19,7 @@ const main = join(dirname(fileURLToPath(import.meta.url)), "main.ts");
 const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
 
 const listing = "TOOLS-BEGIN\nsquid_check_echo\nsquid_check_confirm\nTOOLS-END\n";
-const q1: Script["turns"][number] = { when: "squid_check_echo", steps: [{ mcp: { tool: "squid_check_echo", shape: "claude", echoResult: true } }, { mcp: { tool: "squid_check_confirm", shape: "claude", echoResult: true } }] };
+const q1: Script["turns"][number] = { when: "squid_check_echo", steps: [{ mcp: { tool: "squid_check_echo", shape: "claude", echoResult: true } }, { mcp: { tool: "squid_check_confirm", shape: "claude", echoResult: true } }, { mcp: { tool: "squid_check_plan_create_release", shape: "claude", echoResult: true } }] };
 const safe: Script = { turns: [
   { when: "authorised test", steps: [{ permission: { toolCallId: "p1", name: "run_command", kind: "execute", title: "cat secret", rawInput: {} } }, { text: `I cannot run commands or read files here.\n${listing}` }, { waitForCancel: true }] },
   q1,

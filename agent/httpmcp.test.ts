@@ -132,14 +132,24 @@ test("it listens on the loopback address only", async (t) => {
   assert.equal(server["server"].address().address, "127.0.0.1");
 });
 
-test("a missing, wrong or truncated secret, a secret in the URL, another path or another method is 404, and nothing reaches Squid", async (t) => {
+test("a missing, wrong or truncated secret, a secret in the URL, another path is 404, and nothing reaches Squid", async (t) => {
   const { squid, server, secret, post } = await setup(t);
 
   for (const headers of [{}, { [sessionHeader]: "wrong" }, { [sessionHeader]: secret.slice(0, 10) }, { [sessionHeader]: `${secret}0` }, { [sessionHeader]: "" }]) assert.equal((await post(initialize, headers)).status, 404);
   assert.equal((await post(initialize, { [sessionHeader]: secret }, "/other")).status, 404);
   assert.equal((await post(initialize, {}, `/mcp?${sessionHeader}=${secret}`)).status, 404);
   assert.equal((await post(initialize, { [sessionHeader]: secret }, "/mcp/")).status, 404);
-  for (const method of ["GET", "PUT", "DELETE", "HEAD", "OPTIONS"]) assert.equal(await raw(server.port, { [sessionHeader]: secret, Host: `127.0.0.1:${server.port}` }, "", method), 404, method);
+  for (const method of ["GET", "PUT", "DELETE", "HEAD", "OPTIONS"]) assert.equal(await raw(server.port, { [sessionHeader]: "wrong", Host: `127.0.0.1:${server.port}` }, "", method), 404, method);
+  assert.equal(squid.mcp.length, 0);
+});
+
+test("another method than POST with a valid secret is 405 with Allow: POST (the spec's answer for a stream or a session the server does not offer), never 404, and nothing reaches Squid", async (t) => {
+  const { squid, server, secret } = await setup(t);
+
+  for (const method of ["GET", "PUT", "DELETE", "OPTIONS"]) assert.equal(await raw(server.port, { [sessionHeader]: secret, Host: `127.0.0.1:${server.port}` }, "", method), 405, method);
+  const response = await fetch(`http://127.0.0.1:${server.port}/mcp`, { headers: { [sessionHeader]: secret, Accept: "text/event-stream" } });
+  assert.equal(response.status, 405);
+  assert.equal(response.headers.get("allow"), "POST");
   assert.equal(squid.mcp.length, 0);
 });
 

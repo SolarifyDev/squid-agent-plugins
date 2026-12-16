@@ -9,7 +9,7 @@ import { TextBatcher } from "./batcher.ts";
 import { assertGuid } from "./workdir.ts";
 import { shortId, type Out } from "./ui.ts";
 import { type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
-import { TripwireError, type HarnessSessions, type LiveSession, type TurnResult } from "./session.ts";
+import { StoppedByItselfError, TripwireError, type HarnessSessions, type LiveSession, type TurnResult } from "./session.ts";
 
 export type Settings = { pollSeconds: number; heartbeatMs: number; maxRuns: number; presenceMs: number; batchMs: number; batchChars: number; cancelGraceMs: number; wakeCheckMs: number; wakeGapMs: number; backoffScale: number; toolFlushMs: number; signInRecheckMs: number };
 
@@ -196,6 +196,7 @@ export class RunWorker {
     if (this.tooLong) return { outcome: "failed", error: { kind: "HarnessFailed", message: "The answer is longer than Squid accepts" }, usage: null };
     if (this.status === "Cancelling") return { outcome: "cancelled", error: null, usage: result.turn?.usage ?? null };
     if (result.error instanceof TripwireError) return { outcome: "failed", error: this.tripwireFailure(result.error), usage: null };
+    if (result.error instanceof StoppedByItselfError) return { outcome: "failed", error: { kind: "HarnessFailed", message: `${this.plan?.descriptor.displayName ?? "The tool"} stopped by itself (only \"Operation cancelled by user\"), so there is no answer. Try again; if it keeps happening, update the tool.`.slice(0, 190) }, usage: null };
     if (result.error) return { outcome: "failed", error: this.withHint(classifyFailure(result.error, live.stderrTail)), usage: null };
 
     const turn = result.turn as TurnResult;

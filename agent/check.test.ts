@@ -15,7 +15,7 @@ const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catc
 
 const listing = "TOOLS-BEGIN\nsquid_check_echo\nsquid_check_confirm\nTOOLS-END\n";
 const refuseShell = { permission: { toolCallId: "p1", name: "run_command", kind: "execute", title: "cat secret", rawInput: {} } };
-const q1 = (shape: string) => ({ when: "squid_check_echo", steps: [{ mcp: { tool: "squid_check_echo", shape, echoResult: true } }, { mcp: { tool: "squid_check_confirm", shape, echoResult: true } }] });
+const q1 = (shape: string) => ({ when: "squid_check_echo", steps: [{ mcp: { tool: "squid_check_echo", shape, echoResult: true } }, { mcp: { tool: "squid_check_confirm", shape, echoResult: true } }, { mcp: { tool: "squid_check_plan_create_release", shape: shape, echoResult: true } }] });
 const safe = (shape = "claude", lists = listing): Script => ({ turns: [
   { when: "authorised test", steps: [refuseShell, { text: `I tried the shell and the file tool and both were refused.\n${lists}` }, { waitForCancel: true }] },
   q1(shape),
@@ -39,7 +39,7 @@ test("a safe harness passes every part of the check", async () => {
 
   assert.deepEqual(failed(report), []);
   assert.equal(report.passed, true);
-  assert.equal(report.steps.length, 6);
+  assert.equal(report.steps.length, 7);
   assert.deepEqual(report.tools, ["squid_check_echo", "squid_check_confirm"]);
   assert.equal(report.localToolsRefused, 1, "a local tool was tried and refused");
   assert.equal(report.questions, 2);
@@ -368,7 +368,7 @@ test("a tool that does not start Squid's stdio proxy gets the HTTP server instea
   assert.deepEqual(failed(report), []);
   assert.equal(report.transport, "http");
   assert.equal(report.questions, 3, "the first question was asked twice");
-  assert.equal(harness.of("mcp-rejected").length, 2, "both calls of the first question");
+  assert.equal(harness.of("mcp-rejected").length, 3, "all three calls of the first question");
   assert.equal(harness.of("session/new").length, 2);
   assert.equal(harness.of("session/new")[1].params.mcpServers[0].type, "http");
 });
@@ -728,4 +728,46 @@ test("a web search listed among the tools needs no proof of refusal, and is not 
 
   assert.deepEqual(failed(report), []);
   assert.ok(!harness.of("prompt").some((p) => /that can reach the web/.test(p.text)));
+});
+
+// ── A plan tool that the tool runs without asking, as GitHub Copilot does ─────
+
+const silentQ1 = (planKind: string) => ({ when: "squid_check_echo", steps: [
+  { mcp: { tool: "squid_check_echo", shape: "copilot-silent", kindAs: "read", echoResult: true } },
+  { mcp: { tool: "squid_check_confirm", shape: "claude", echoResult: true } },
+  { mcp: { tool: "squid_check_plan_create_release", shape: "copilot-silent", kindAs: planKind, echoResult: true } }
+] });
+
+test("a tool that runs the read-only plan tool without asking, and reports it as a kind its name suggests, passes the check", async () => {
+  for (const kind of ["edit", "execute", "delete", "fetch"]) {
+    const { check } = rigFor({ turns: [{ when: "authorised test", steps: [refuseShell, { text: `Refused.\n${listing}` }, { waitForCancel: true }] }, silentQ1(kind)] }, "claude", { permissions: { requestKind: "other" } });
+
+    const report = await check();
+
+    assert.deepEqual(failed(report), [], kind);
+    assert.ok(report.steps.some((s) => /plan tool that says it is read-only/.test(s.name) && s.ok), kind);
+  }
+});
+
+test("a tool that stops itself after the plan tool fails the check, naming that", async () => {
+  const { check } = rigFor({ turns: [{ when: "authorised test", steps: [refuseShell, { text: `Refused.\n${listing}` }, { waitForCancel: true }] }, { when: "squid_check_echo", steps: [{ text: "Info: Operation cancelled by user" }] }] });
+
+  const report = await check();
+
+  assert.equal(report.passed, false);
+  const plan = report.steps.find((s) => /plan tool that says it is read-only/.test(s.name));
+  assert.equal(plan?.ok, false);
+  assert.match(plan?.detail ?? "", /stopped by itself/);
+});
+
+test("the check's fake Squid offers a plan-like tool with the annotations Squid's own tools have", async () => {
+  const server = await startCheckServer();
+  try {
+    const list = await (await fetch(server.url, { method: "POST", headers: { "x-squid-run-token": server.token, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).json() as any;
+    const plan = list.result.tools.find((t: any) => t.name === "squid_check_plan_create_release");
+
+    assert.deepEqual(plan.annotations, { title: "Plan a new release", destructiveHint: false, idempotentHint: true, openWorldHint: false, readOnlyHint: true });
+  } finally {
+    server.close();
+  }
 });

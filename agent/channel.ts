@@ -13,13 +13,21 @@ import { LocalMcpServer } from "./httpmcp.ts";
 export type Credentials = { runToken: string; mcpUrl: string; spaceId: number };
 // `tools` are the tool names the proxy has seen the server list (filled in by the proxy over the channel): a harness may only call those.
 // `credentials`: what the run holds now (null between runs). `connected`: the harness has reached the proxy (stdio: it said hello; http: it made a request).
-export type Link = { nonce: string; tools: Set<string>; credentials: Credentials | null; connected: boolean; markConnected: () => void; setCredentials: (credentials: Credentials | null) => void; close: () => void };
+// `called`: how many times the proxy has seen the harness call each of those tools (a tool that runs a read-only MCP tool without asking is recognised by that).
+export type Link = { nonce: string; tools: Set<string>; called: Map<string, number>; noteCall: (tool: string) => void; credentials: Credentials | null; connected: boolean; markConnected: () => void; setCredentials: (credentials: Credentials | null) => void; close: () => void };
+
+type Entry = { current: Credentials | null; socket?: Socket; tools: Set<string>; called: Map<string, number>; connected: boolean };
+
+// Only a tool the server listed counts.
+function noteCall(entry: { tools: Set<string>; called: Map<string, number> }, tool: string): void {
+  if (entry.tools.has(tool)) entry.called.set(tool, (entry.called.get(tool) ?? 0) + 1);
+}
 
 export class TokenChannel {
   readonly address: string;
   private readonly server: Server;
   private readonly dir: string | undefined;
-  private readonly links = new Map<string, { current: Credentials | null; socket?: Socket; tools: Set<string>; connected: boolean }>();
+  private readonly links = new Map<string, Entry>();
   private httpServer: Promise<LocalMcpServer> | undefined;
 
   private constructor(server: Server, address: string, dir: string | undefined) {
@@ -43,12 +51,14 @@ export class TokenChannel {
 
   register(): Link {
     const nonce = randomBytes(24).toString("hex");
-    const entry: { current: Credentials | null; socket?: Socket; tools: Set<string>; connected: boolean } = { current: null, tools: new Set(), connected: false };
+    const entry: Entry = { current: null, tools: new Set(), called: new Map(), connected: false };
     this.links.set(nonce, entry);
 
     return {
       nonce,
       tools: entry.tools,
+      called: entry.called,
+      noteCall: (tool) => noteCall(entry, tool),
       get credentials() {
         return entry.current;
       },
@@ -90,7 +100,7 @@ export class TokenChannel {
     lines.on("error", () => {});
     socket.setTimeout(10_000, () => socket.destroy());
 
-    let entry: { tools: Set<string> } | undefined;
+    let entry: Entry | undefined;
     lines.on("line", (line) => {
       if (!entry) entry = this.hello(socket, line);
       else this.learn(entry, line);
@@ -99,16 +109,18 @@ export class TokenChannel {
   }
 
   // The proxy reports the tool names it saw the server list.
-  private learn(entry: { tools: Set<string> }, line: string): void {
+  private learn(entry: Entry, line: string): void {
     try {
-      const tools = JSON.parse(line)?.tools;
+      const message = JSON.parse(line);
+      if (typeof message?.called === "string") noteCall(entry, message.called);
+      const tools = message?.tools;
       if (Array.isArray(tools)) for (const name of tools) if (typeof name === "string" && name.length <= 128) entry.tools.add(name);
     } catch {
       // Not for us.
     }
   }
 
-  private hello(socket: Socket, line: string): { tools: Set<string> } | undefined {
+  private hello(socket: Socket, line: string): Entry | undefined {
     const nonce = parseNonce(line);
     const entry = nonce === undefined ? undefined : this.links.get(nonce);
     if (!entry || entry.socket) return void socket.destroy();

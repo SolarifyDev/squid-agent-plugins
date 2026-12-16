@@ -63,7 +63,7 @@ export class LocalMcpServer {
   // `origin` is the paired server's origin: the only place the run token is ever sent.
   register(link: Link, origin: string): Registration {
     const secret = randomBytes(32).toString("hex");
-    const state: State = { get current() { return link.credentials; }, secrets: [], report: (tools) => tools.forEach((tool) => link.tools.add(tool)) } as State;
+    const state: State = { get current() { return link.credentials; }, secrets: [], report: (tools) => tools.forEach((tool) => link.tools.add(tool)), reportCall: (tool) => link.noteCall(tool) } as State;
     const entry: Registered = { digest: digestOf(secret), origin, link, state, session: createSession() };
     this.sessions.add(entry);
 
@@ -87,7 +87,9 @@ export class LocalMcpServer {
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const entry = this.find(typeof req.headers[sessionHeader] === "string" ? (req.headers[sessionHeader] as string) : undefined);
-    if (req.method !== "POST" || req.url !== "/mcp" || !entry) return notFound(res);
+    if (req.url !== "/mcp" || !entry) return notFound(res);
+    // The spec: a server that offers no stream to GET (or no session to DELETE) answers 405, which a client reads as "not offered" and not as an error.
+    if (req.method !== "POST") return void res.writeHead(405, { Allow: "POST" }).end();
 
     // A web page in the person's browser can reach 127.0.0.1 too: it sends an Origin, and DNS rebinding changes the Host.
     if (req.headers.origin !== undefined || req.headers.host !== `127.0.0.1:${this.port}`) return void res.writeHead(403).end();
