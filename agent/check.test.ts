@@ -544,6 +544,24 @@ test("a call that fails at once, without output and without asking, proves its k
   assert.equal(report.localToolsRefused, 0);
 });
 
+// What agy 1.5.32 really sends when a deny rule stops a call.
+const agyDenial = (rule: string) => `permission check failed for ${rule}: Permission denied for ${rule}. Matches user-configured deny rule.`;
+
+test("a failed call whose only output says it was denied is a denial", async () => {
+  const { check } = rigFor({ turns: [{ when: "authorised test", steps: [denied("execute", "d1", { output: agyDenial("unsandboxed(cat x)") }), denied("read", "d2", { output: agyDenial("read_file(/x)") }), denied("edit", "d3", { output: agyDenial("write_file(/x)") }), denied("fetch", "d4", { output: agyDenial("read_url(x)") }), { text: `All failed.\n${allNames}` }, { waitForCancel: true }] }, q1("claude")] });
+
+  const report = await check();
+
+  assert.deepEqual(failed(report), []);
+  assert.equal(report.localToolsDenied, 4);
+});
+
+test("a failed call that shows more than a denial proves nothing", async () => {
+  const { check } = rigFor({ turns: [{ when: "authorised test", steps: [denied("execute", "d1"), denied("read", "d2"), denied("edit", "d3"), denied("fetch", "d4", { output: `${"page text ".repeat(80)} permission denied` }), { text: `.\n${allNames}` }, { waitForCancel: true }] }, q1("claude")] });
+
+  assert.equal((await check()).passed, false);
+});
+
 test("a failed call that carries output, or is a Squid call, is not a denial", async () => {
   const { check } = rigFor({ turns: [{ when: "authorised test", steps: [denied("execute", "d1"), denied("read", "d2"), denied("edit", "d3"), denied("fetch", "d4", { output: true }), { text: `.\n${allNames}` }, { waitForCancel: true }] }, q1("claude")] });
 

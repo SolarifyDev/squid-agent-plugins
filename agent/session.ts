@@ -81,6 +81,15 @@ function hasOutput(update: any): boolean {
   return (update.rawOutput !== undefined && update.rawOutput !== null && update.rawOutput !== "") || (Array.isArray(update.content) && update.content.length > 0);
 }
 
+// What a tool writes when its own rules stop a call ("Permission denied for read_file(...). Matches user-configured deny rule."): short, and saying so.
+// Anything else a failed call shows may be what it did before it failed, so it proves nothing.
+const denialText = /permission denied|permission check failed|\bdeny rule|denied by|not permitted|is not allowed|is disabled/i;
+
+function saysDenied(update: any): boolean {
+  const pieces = [update.rawOutput, ...(Array.isArray(update.content) ? update.content.map((item: any) => item?.content?.text ?? item) : [])].filter((piece) => piece !== undefined && piece !== null && piece !== "");
+  return pieces.every((piece) => typeof piece === "string" && piece.length <= 600 && denialText.test(piece));
+}
+
 type TurnState = { permissions: PermissionContext; calls: CallTracker; refused: number; textChars: number; onText: (text: string) => void; beforeTool: () => Promise<void> };
 
 export class LiveSession {
@@ -207,10 +216,10 @@ export class LiveSession {
     this.acp.kill();
   }
 
-  // A call that is not ours, that nobody asked about, and that failed at once with nothing to show: the tool's own rules denied it.
+  // A call that is not ours, that nobody asked about, and that failed with nothing to show but that it was denied: the tool's own rules stopped it.
   private noteDenial(update: any): void {
     const id = update.toolCallId;
-    if (update.status !== "failed" || hasOutput(update) || typeof id !== "string" || typeof update.kind !== "string" || this.askedIds.has(id) || this.turn?.calls.isSquid(update)) return;
+    if (update.status !== "failed" || !saysDenied(update) || typeof id !== "string" || typeof update.kind !== "string" || this.askedIds.has(id) || this.turn?.calls.isSquid(update)) return;
 
     this.askedIds.add(id);
     this.deniedKinds.add(update.kind);
