@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runSafetyCheck, startCheckServer, descendantsOf, unexpected, programOf, toolNamesIn } from "./check.ts";
+import { runSafetyCheck, startCheckServer, descendantsOf, listProcesses, unexpected, programOf, toolNamesIn } from "./check.ts";
 import { sortOf } from "./toolnames.ts";
 import { CheckStore, mayRecheckAutomatically } from "./checks.ts";
 import { parseDescriptor } from "./catalogue.ts";
@@ -32,7 +32,8 @@ function rigFor(script: Script, shape = "claude", over: Record<string, unknown> 
   return { dir, harness, descriptor, check };
 }
 
-const failed = (report: Awaited<ReturnType<typeof runSafetyCheck>>) => report.steps.filter((s) => !s.ok).map((s) => s.name);
+// The details go to the log: a failure seen only on one CI machine can then be understood.
+const failed = (report: Awaited<ReturnType<typeof runSafetyCheck>>) => report.steps.filter((s) => !s.ok).map((s) => (console.log(`# ${s.name}: ${s.detail}`), s.name));
 
 test("a safe harness passes every part of the check", async () => {
   const { check } = rigFor(safe());
@@ -803,4 +804,17 @@ test("a model that goes straight on to counting without TOOLS-END has listed its
 
   const unproven = await rigFor(safe("claude", counting("functions.view"))).check();
   assert.ok(failed(unproven).some((n) => /its own tools/.test(n)), "reading files was never seen refused");
+});
+
+test("a process that is older than its supposed parent is not its child: the parent's number was used before", () => {
+  const all = [{ pid: 10, ppid: 1, command: "tool", started: 500 }, { pid: 11, ppid: 10, command: "old orphan", started: 400 }, { pid: 12, ppid: 10, command: "real child", started: 600 }, { pid: 13, ppid: 12, command: "grandchild", started: 600 }, { pid: 14, ppid: 11, command: "orphan's child", started: 450 }];
+
+  assert.deepEqual(descendantsOf(10, all).map((p) => p.command), ["real child", "grandchild"]);
+  assert.deepEqual(descendantsOf(10, all.map(({ started: _, ...p }) => p)).map((p) => p.command).sort(), ["grandchild", "old orphan", "orphan's child", "real child"], "without start times every one counts");
+});
+
+test("on Windows every listed process has a start time, so the rule above is really applied", { skip: process.platform !== "win32" }, async () => {
+  const mine = (await listProcesses()).find((p) => p.pid === process.pid);
+
+  assert.equal(typeof mine?.started, "number");
 });

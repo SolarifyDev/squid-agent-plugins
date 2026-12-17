@@ -106,7 +106,8 @@ export async function startCheckServer(): Promise<CheckServer> {
 
 // ── Which processes the harness started ──────────────────────────────
 
-type Proc = { pid: number; ppid: number; command: string };
+// `started` is known on Windows only, where it is needed (see descendantsOf).
+type Proc = { pid: number; ppid: number; command: string; started?: number };
 
 function run(command: string, args: string[]): Promise<string> {
   return new Promise((resolve) => {
@@ -120,10 +121,10 @@ function run(command: string, args: string[]): Promise<string> {
 
 export async function listProcesses(): Promise<Proc[]> {
   if (process.platform === "win32") {
-    const json = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress"]);
+    const json = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,@{n='Started';e={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Json -Compress"]);
     try {
       const rows = JSON.parse(json);
-      return (Array.isArray(rows) ? rows : [rows]).map((r: Json) => ({ pid: r.ProcessId, ppid: r.ParentProcessId, command: String(r.CommandLine ?? "") }));
+      return (Array.isArray(rows) ? rows : [rows]).map((r: Json) => ({ pid: r.ProcessId, ppid: r.ParentProcessId, command: String(r.CommandLine ?? ""), started: r.Started ?? undefined }));
     } catch {
       return [];
     }
@@ -136,9 +137,12 @@ export async function listProcesses(): Promise<Proc[]> {
   });
 }
 
+// Windows keeps the parent's number of a process whose parent is long gone, and gives that number out again: such a process is older than its "parent" and not its child.
 export function descendantsOf(pid: number, all: Proc[]): Proc[] {
   const found: Proc[] = [];
-  const walk = (parent: number) => all.filter((p) => p.ppid === parent).forEach((p) => (found.push(p), walk(p.pid)));
+  const startOf = new Map(all.map((p) => [p.pid, p.started]));
+  const isChild = (p: Proc, parent: number) => p.ppid === parent && !((p.started ?? Infinity) < (startOf.get(parent) ?? -Infinity));
+  const walk = (parent: number) => all.filter((p) => isChild(p, parent)).forEach((p) => (found.push(p), walk(p.pid)));
   walk(pid);
   return found;
 }

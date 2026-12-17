@@ -28,7 +28,7 @@ export function workdirPath(dataDir: string, conversationId: string): string {
   return join(workRoot(dataDir), assertGuid("conversationId", conversationId));
 }
 
-function removeIfPresent(path: string): void {
+function removeIfPresent(path: string, maxRetries = 10): void {
   try {
     lstatSync(path);
   } catch {
@@ -36,7 +36,7 @@ function removeIfPresent(path: string): void {
   }
 
   // rmSync never follows a symlink it is asked to remove; it removes the link itself.
-  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  rmSync(path, { recursive: true, force: true, maxRetries, retryDelay: 100 });
 }
 
 export function createWorkdir(dataDir: string, conversationId: string): string {
@@ -53,7 +53,7 @@ export function removeWorkdir(dataDir: string, conversationId: string): void {
   const path = workdirPath(dataDir, conversationId);
 
   try {
-    removeIfPresent(path);
+    removeIfPresent(path, 3);
   } catch {
     // Left for the sweep.
   }
