@@ -9,7 +9,7 @@ export type Run = {
   id: string; attempt: number; conversationId: string; harness: string; space: { id: number; name: string }; runToken: string; mcpUrl: string; leaseSeconds: number;
   systemPrompt: string; input: { kind: "message" | "approval"; text: string }; history: { role: string; text: string }[];
 };
-export type RunRecord = { run: Run; status: "Running" | "Cancelling" | "Lost"; heartbeatTimes: number[]; lastSeq: number; chunks: { seq: number; text: string; at: number }[]; textCalls: { seq: number; text: string }[]; heartbeats: number; finishes: any[]; finishStatus: string; claimed: boolean };
+export type RunRecord = { run: Run; status: "Running" | "Cancelling" | "Lost"; heartbeatTimes: number[]; lastSeq: number; chunks: { seq: number; text: string; at: number }[]; textCalls: { seq: number; text: string }[]; heartbeats: number; finishes: any[]; finishStatus: string; claimed: boolean; awaitingApproval?: boolean };
 export type Failure = { match: RegExp; status: number; times: number; headers?: Record<string, string>; kind?: string };
 export type McpCall = { headers: IncomingMessage["headers"]; body: any; at: number };
 
@@ -190,12 +190,16 @@ export class FakeSquid {
     if (kind === "heartbeat") {
       record.heartbeats++;
       record.heartbeatTimes.push(Date.now());
-      if (this.heartbeatDelayMs > 0) return void setTimeout(() => this.send(res, 200, { status: record.status }), this.heartbeatDelayMs);
+      if (this.heartbeatDelayMs > 0) return void setTimeout(() => this.send(res, 200, this.state(record)), this.heartbeatDelayMs);
     }
     if (kind === "text") return this.text_(res, record, body);
     if (kind === "finish") return this.finish(res, record, body);
 
-    this.send(res, 200, { status: record.status });
+    this.send(res, 200, this.state(record));
+  }
+
+  private state(record: RunRecord): Json {
+    return record.awaitingApproval === undefined ? { status: record.status } : { status: record.status, awaitingApproval: record.awaitingApproval };
   }
 
   private text_(res: ServerResponse, record: RunRecord, body: any): void {
@@ -206,7 +210,7 @@ export class FakeSquid {
       record.chunks.push({ seq: body.seq, text: body.text, at: Date.now() });
     }
 
-    this.send(res, 200, { status: record.status });
+    this.send(res, 200, this.state(record));
   }
 
   private finish(res: ServerResponse, record: RunRecord, body: any): void {

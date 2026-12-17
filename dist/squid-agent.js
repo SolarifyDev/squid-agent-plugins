@@ -216,7 +216,7 @@ const m_agent_api_ts = (() => {
                                                                                                                                                                                    
                                                                                                  
                                                                                       
-                                                                     
+                                                                                                 
                                                                                                                                                                                                                                                                
                                                                       
                        
@@ -3706,9 +3706,9 @@ const { StoppedByItselfError, TripwireError,                                    
                                                                                 
                                                                                                                             
 
-                                                                                                                                                                                                                                                                                 
+                                                                                                                                                                                                                                                                                                          
 
-const defaultSettings           = { pollSeconds: 25, heartbeatMs: 3000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000, signInRecheckMs: 30_000 };
+const defaultSettings           = { pollSeconds: 25, heartbeatMs: 3000, maxRuns: 3, presenceMs: 5 * 60_000, batchMs: 300, batchChars: 400, cancelGraceMs: 10_000, wakeCheckMs: 5_000, wakeGapMs: 20_000, backoffScale: 1, toolFlushMs: 3000, signInRecheckMs: 30_000, approvalGraceMs: 5000 };
 
 class RunRejected extends Error {
            kind           ;
@@ -3804,7 +3804,13 @@ class RunWorker {
                    opening = new AbortController();
           heartbeatTimer                            ;
           killTimer                            ;
+  // Squid said a plan waits for the person: the turn gets a short grace to end by itself, then it is cancelled and its later text is dropped.
+          approvalSeen = false;
+          approvalTimer                            ;
+          muted = false;
+          turnEnded = false;
           beating = false;
+          inflight                           ;
           tooLong = false;
           revoked = false;
                    onHalt = () => this.requestCancel("this computer is stopping");
@@ -3880,7 +3886,10 @@ class RunWorker {
 
     if (this.status !== "Running") return { outcome: "cancelled", error: null, usage: null };
 
-    const result = await opened.live.runTurn(buildPrompt(run, plan.descriptor, opened.how), (text) => this.batcher.push(text), () => this.batcher.settle(deps.settings.toolFlushMs)).then((turn) => ({ turn }), (error) => ({ error }));
+    const result = await opened.live.runTurn(buildPrompt(run, plan.descriptor, opened.how), (text) => { if (!this.muted) this.batcher.push(text); }, () => this.batcher.settle(deps.settings.toolFlushMs)).then((turn) => ({ turn }), (error) => ({ error }));
+    this.turnEnded = true;
+    clearTimeout(this.approvalTimer);
+    await this.askIfFailedAfterApply(result);
     await this.drain();
 
     if (this.status === "Lost") return undefined;
@@ -3891,11 +3900,19 @@ class RunWorker {
     if (this.tooLong) return { outcome: "failed", error: { kind: "HarnessFailed", message: "The answer is longer than Squid accepts" }, usage: null };
     if (this.status === "Cancelling") return { outcome: "cancelled", error: null, usage: result.turn?.usage ?? null };
     if (result.error instanceof TripwireError) return { outcome: "failed", error: this.tripwireFailure(result.error), usage: null };
+    if (this.approvalSeen) return this.waitingForApproval(result, live);
     if (result.error instanceof StoppedByItselfError) return { outcome: "failed", error: { kind: "HarnessFailed", message: `${this.plan?.descriptor.displayName ?? "The tool"} stopped by itself (only \"Operation cancelled by user\"), so there is no answer. Try again; if it keeps happening, update the tool.`.slice(0, 190) }, usage: null };
     if (result.error) return { outcome: "failed", error: this.withHint(classifyFailure(result.error, live.stderrTail)), usage: null };
 
     const turn = result.turn              ;
     return { ...stopReasonOutcome(turn.stopReason), usage: turn.usage };
+  }
+
+  // The plan waits for the person, so however the turn ended the attempt is completed: a failure would throw the approval away. A signed-out tool is still marked.
+          waitingForApproval(result                                        , live             )          {
+    if (result.error && !(result.error instanceof StoppedByItselfError)) this.withHint(classifyFailure(result.error, live.stderrTail));
+
+    return { outcome: "completed", error: null, usage: result.turn?.usage ?? null };
   }
 
   // The tool ran something without asking: the run ends as failed, in a plain sentence, and the harness must pass the check again.
@@ -3992,6 +4009,34 @@ class RunWorker {
     if (this.released) return;
     if (state?.status === "Lost") this.markLost();
     else if (state?.status === "Cancelling") this.requestCancel("Squid asked to stop");
+    else if (state?.status === "Running" && state.awaitingApproval === true) this.startApprovalGrace();
+  }
+
+  // A tool that fails within one heartbeat of the apply (rate limited at once) ends before Squid's flag was seen: ask once, with an answer requested after the turn ended.
+          async askIfFailedAfterApply(result                                        )                {
+    if (!result.error || result.error instanceof TripwireError || this.approvalSeen || this.status !== "Running") return;
+
+    await this.inflight;
+    void this.beat();
+    await this.inflight;
+  }
+
+          startApprovalGrace()       {
+    if (this.approvalSeen) return;
+
+    this.approvalSeen = true;
+    if (this.turnEnded) return;
+
+    this.approvalTimer = setTimeout(() => this.endTurnForApproval(), this.deps.settings.approvalGraceMs);
+  }
+
+  // Nobody asked to stop, so the status stays Running; only the tool's turn is ended, and what it says from now on is not shown.
+          endTurnForApproval()       {
+    if (this.released || this.status !== "Running" || !this.live) return;
+
+    this.muted = true;
+    this.live.cancel();
+    this.armKill();
   }
 
           startHeartbeat()       {
@@ -3999,10 +4044,14 @@ class RunWorker {
     this.heartbeatTimer.unref?.();
   }
 
-          async beat()                {
-    if (this.beating || this.status === "Lost") return;
+          beat()                {
+    if (this.beating || this.status === "Lost") return Promise.resolve();
 
     this.beating = true;
+    return (this.inflight = this.sendBeat());
+  }
+
+          async sendBeat()                {
     try {
       this.observe(await this.deps.api.heartbeat(this.run.id, this.run.attempt, this.signal));
       this.deps.link.ok();
@@ -4073,6 +4122,7 @@ class RunWorker {
           cleanup()       {
     clearInterval(this.heartbeatTimer);
     clearTimeout(this.killTimer);
+    clearTimeout(this.approvalTimer);
     this.batcher.stop();
     this.deps.halt.removeEventListener("abort", this.onHalt);
     if (this.status === "Lost") this.releaseSession();
