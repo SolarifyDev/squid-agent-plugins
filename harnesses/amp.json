@@ -1,0 +1,32 @@
+{
+  "id": "amp",
+  "registryId": "amp-acp",
+  "displayName": "Amp",
+  "detect": {
+    "command": "amp-acp",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "amp-acp",
+    "args": []
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "files": [
+      {
+        "path": "home/.config/amp/settings.json",
+        "content": "{\"amp.tools.disable\":[\"builtin:*\"]}\n"
+      }
+    ]
+  },
+  "permissions": {},
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs",
+    "docs": "https://ampcode.com/docs/cli/settings: amp.tools.disable takes builtin:<tool> names and * globs; user settings ~/.config/amp/settings.json (the private XDG config home). builtin:* is the glob form, not an example from the page. Not run live."
+  }
+}

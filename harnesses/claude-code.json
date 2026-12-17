@@ -1,0 +1,60 @@
+{
+  "id": "claude-code",
+  "displayName": "Claude Code",
+  "detect": {
+    "command": "claude",
+    "versionArgs": [
+      "--version"
+    ],
+    "fallbackPaths": [
+      "~/.local/bin/claude"
+    ]
+  },
+  "acp": {
+    "command": "claude",
+    "args": []
+  },
+  "adapter": {
+    "package": "@agentclientprotocol/claude-agent-acp",
+    "version": "0.118.0",
+    "integrity": "sha512-DCwsLkDU8hkl3uBw1rBtUOht0P1VcySlaC7+quGwYFQF4lwFmraqqLorVMXr917uX2myGLfiBcH2xK9iKf1WrA==",
+    "bin": "dist/index.js"
+  },
+  "isolation": {
+    "privateHome": true,
+    "env": {
+      "CLAUDE_CONFIG_DIR": "{harnessHome}/claude",
+      "CLAUDE_CODE_EXECUTABLE": "{toolPath}"
+    }
+  },
+  "localTools": {
+    "meta": {
+      "disableBuiltInTools": true,
+      "claudeCode": {
+        "options": {
+          "settingSources": []
+        }
+      }
+    }
+  },
+  "signIn": {
+    "args": [
+      "auth",
+      "login"
+    ]
+  },
+  "permissions": {
+    "nameFields": [
+      "name"
+    ],
+    "titleFormats": [
+      "{server}: {tool}"
+    ],
+    "normalizeServer": true
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  },
+  "registryId": "claude-acp"
+}

@@ -1,0 +1,50 @@
+{
+  "id": "github-copilot-cli",
+  "displayName": "GitHub Copilot CLI",
+  "detect": {
+    "command": "copilot",
+    "versionArgs": [
+      "--version"
+    ],
+    "versionPattern": "(\\d+\\.\\d+\\.\\d+)"
+  },
+  "acp": {
+    "command": "copilot",
+    "args": [
+      "--acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true,
+    "env": {
+      "COPILOT_HOME": "{harnessHome}/copilot"
+    }
+  },
+  "localTools": {
+    "args": [
+      "--disable-builtin-mcps",
+      "--no-custom-instructions",
+      "--no-ask-user",
+      "--no-auto-update",
+      "--no-remote",
+      "--excluded-tools=bash,write_bash,read_bash,stop_bash,list_bash,view,create,edit,web_fetch,grep,glob,task,sql,skill"
+    ]
+  },
+  "signIn": {
+    "args": [
+      "login"
+    ]
+  },
+  "mcp": "http",
+  "checked": {
+    "status": "live",
+    "version": "1.0.49"
+  },
+  "registryId": "github-copilot-cli",
+  "capabilities": {
+    "endsTurnOnRejection": true
+  },
+  "permissions": {
+    "requestKind": "other"
+  }
+}

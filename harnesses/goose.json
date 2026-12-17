@@ -1,0 +1,36 @@
+{
+  "id": "goose",
+  "registryId": "goose",
+  "displayName": "goose",
+  "detect": {
+    "command": "goose",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "goose",
+    "args": [
+      "acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true,
+    "env": {
+      "GOOSE_PATH_ROOT": "{harnessHome}/goose"
+    }
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of goose; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "signIn": {
+    "args": [
+      "configure"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

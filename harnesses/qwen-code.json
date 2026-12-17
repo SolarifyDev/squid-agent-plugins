@@ -1,0 +1,44 @@
+{
+  "id": "qwen-code",
+  "registryId": "qwen-code",
+  "displayName": "Qwen Code",
+  "detect": {
+    "command": "qwen",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "qwen",
+    "args": [
+      "--acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "files": [
+      {
+        "path": "qwen/settings.json",
+        "content": "{\"permissions\":{\"deny\":[\"Bash\",\"Read\",\"Edit\",\"Write\",\"Grep\",\"Glob\",\"ListFiles\",\"WebFetch\",\"NotebookEdit\",\"Agent\"]}}\n"
+      },
+      {
+        "path": "home/.qwen/settings.json",
+        "content": "{\"permissions\":{\"deny\":[\"Bash\",\"Read\",\"Edit\",\"Write\",\"Grep\",\"Glob\",\"ListFiles\",\"WebFetch\",\"NotebookEdit\",\"Agent\"]}}\n"
+      }
+    ],
+    "env": {
+      "QWEN_HOME": "{harnessHome}/qwen"
+    }
+  },
+  "permissions": {},
+  "signIn": {
+    "args": []
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs",
+    "docs": "https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/: permissions.deny with a bare tool name denies every call; QWEN_HOME relocates ~/.qwen. The docs name no web search rule, so a web search is left to the tripwire and the check. Not run live."
+  }
+}

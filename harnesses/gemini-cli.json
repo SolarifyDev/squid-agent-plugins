@@ -1,0 +1,46 @@
+{
+  "id": "gemini-cli",
+  "displayName": "Gemini CLI",
+  "detect": {
+    "command": "gemini",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "gemini",
+    "args": [
+      "--acp",
+      "--extensions",
+      "none"
+    ]
+  },
+  "isolation": {
+    "privateHome": true,
+    "env": {
+      "GEMINI_CLI_HOME": "{harnessHome}/gemini"
+    }
+  },
+  "localTools": {
+    "files": [
+      {
+        "path": "gemini/.gemini/settings.json",
+        "content": "{\"tools\":{\"exclude\":[\"run_shell_command\",\"write_file\",\"replace\",\"read_file\",\"read_many_files\",\"list_directory\",\"glob\",\"search_file_content\",\"grep_search\",\"web_fetch\",\"google_web_search\",\"save_memory\",\"write_todos\",\"activate_skill\"]},\"general\":{\"disableAutoUpdate\":true},\"hooksConfig\":{\"enabled\":false}}\n"
+      }
+    ]
+  },
+  "signIn": {
+    "args": []
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  },
+  "registryId": "gemini",
+  "permissions": {
+    "mcpTool": {
+      "serverField": "_meta.gemini-cli.mcp.server_name",
+      "toolField": "_meta.gemini-cli.mcp.tool_name"
+    }
+  }
+}

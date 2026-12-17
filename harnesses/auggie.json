@@ -1,0 +1,39 @@
+{
+  "id": "auggie",
+  "registryId": "auggie",
+  "displayName": "Auggie",
+  "detect": {
+    "command": "auggie",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "auggie",
+    "args": [
+      "--acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "files": [
+      {
+        "path": "home/.augment/settings.json",
+        "content": "{\"toolPermissions\":[{\"toolName\":\"bash\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"edit\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"write\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"read\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"web-fetch\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"web-search\",\"permission\":{\"type\":\"deny\"}}]}\n"
+      }
+    ]
+  },
+  "permissions": {},
+  "signIn": {
+    "args": [
+      "login"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs",
+    "docs": "https://docs.augmentcode.com/cli/permissions: toolPermissions with {type: deny} for bash, edit, write, read, web-fetch, web-search; ~/.augment/settings.json (the private home). Not run live."
+  }
+}

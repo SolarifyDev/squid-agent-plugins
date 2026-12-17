@@ -48,7 +48,7 @@ export function withoutElicitation(reply: Reply): Reply {
 
 // ── The runner's channel ─────────────────────────────────────────────
 
-type State = { current: Credentials | null; secrets: string[] };
+export type State = { current: Credentials | null; secrets: string[]; report?: (tools: string[]) => void; reportCall?: (tool: string) => void };
 
 function connectChannel(address: string, nonce: string, state: State, onClosed: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -57,12 +57,18 @@ function connectChannel(address: string, nonce: string, state: State, onClosed: 
     let welcomed = false;
 
     socket.on("error", (error) => reject(new UsageError(`could not reach the runner: ${error.message}`)));
+    lines.on("error", () => {});
     socket.on("close", () => (welcomed ? onClosed() : reject(new UsageError("the runner did not accept this proxy"))));
     socket.on("connect", () => socket.write(`${JSON.stringify({ hello: nonce })}\n`));
 
     lines.on("line", (line) => {
       const message = JSON.parse(line);
-      if (message.ok) return void ((welcomed = true), resolve());
+      if (message.ok) {
+        welcomed = true;
+        state.report = (tools) => void socket.write(`${JSON.stringify({ tools })}\n`);
+        state.reportCall = (called) => void socket.write(`${JSON.stringify({ called })}\n`);
+        return resolve();
+      }
 
       if ("credentials" in message) {
         state.current = message.credentials ?? null;
@@ -74,12 +80,21 @@ function connectChannel(address: string, nonce: string, state: State, onClosed: 
 
 // ── Forwarding ───────────────────────────────────────────────────────
 
-function hooksFor(origin: string, state: State, protocolVersion: () => string | undefined): Hooks {
+// The runner is told which tool the harness called, before the call goes to Squid: that is how it knows a call the harness never asked about is Squid's.
+function noteToolCall(state: State, message: Reply): void {
+  for (const m of Array.isArray(message) ? message : [message]) {
+    const name = (m as { method?: string; params?: { name?: unknown } }).params?.name;
+    if (m.method === "tools/call" && typeof name === "string") state.reportCall?.(name);
+  }
+}
+
+// The core both transports share: what is forwarded where, with which token, what the harness may and may not hear.
+export function hooksFor(origin: string, state: State, protocolVersion: () => string | undefined): Hooks {
   const redact = (text: string) => redactSecrets(state.secrets, text);
   const post = (message: Reply, credentials = state.current) => send(origin, credentials, message, protocolVersion());
 
   return {
-    post: (message) => post(message),
+    post: (message) => (noteToolCall(state, message), post(message)),
     redact,
     diagnostic: (text) => process.stderr.write(`squid-agent mcp-proxy: ${redact(text)}\n`),
     describeFailure: (error) => {
@@ -91,6 +106,10 @@ function hooksFor(origin: string, state: State, protocolVersion: () => string | 
     },
     // Squid never asks the person through the harness; if a server ever tries, the answer is "decline" and the harness never hears of it.
     intercept: (message) => {
+      // The tool names the server lists are told to the runner: only those can be recognised as Squid tools.
+      const listed = (message as { result?: { tools?: unknown } }).result?.tools;
+      if (Array.isArray(listed)) state.report?.(listed.map((tool: { name?: unknown }) => tool?.name).filter((name): name is string => typeof name === "string"));
+
       if (message.method !== "elicitation/create") return false;
 
       if (message.id !== undefined) void post({ jsonrpc: "2.0", id: message.id, result: { action: "decline" } } as Message).catch(() => {});

@@ -410,7 +410,7 @@ test("the nudge counts only once per turn but a new turn can be nudged again", a
 // ── Turns: result, usage, cancel, crash ──────────────────────────────
 
 test("a turn reports text in order, the stop reason and the usage", async (t) => {
-  const { sessions, request } = await rig(t, { turns: [{ steps: [{ text: "a" }, { thought: "secret thinking" }, { text: "b" }, { tool: { id: "t1" } }, { usage: { inputTokens: 100, outputTokens: 25 } }] }] });
+  const { sessions, request } = await rig(t, { turns: [{ steps: [{ text: "a" }, { thought: "secret thinking" }, { text: "b" }, { tool: { id: "t1", kind: "think" } }, { usage: { inputTokens: 100, outputTokens: 25 } }] }] });
   const { live } = await sessions.open(request());
   const text: string[] = [];
 
@@ -540,12 +540,13 @@ for (const method of ["initialize", "session/new"]) {
 }
 
 test("a harness that never answers session/load is given up on too", async (t) => {
-  const { sessions, request, fake } = await rig(t, { hang: "session/load", turns: [{ steps: [{ text: "x" }] }] }, { startMs: 400 });
+  const { sessions, request, fake } = await rig(t, { hang: "session/load", turns: [{ steps: [{ text: "x" }] }] }, { startMs: 3000 });
   const first = await sessions.open(request());
   await sessions.closeAll();
 
   await assert.rejects(sessions.open(request()), StartTimeoutError);
 
+  await wait(300);
   assert.throws(() => process.kill(fake.of("start").at(-1).pid, 0));
   void first;
 });

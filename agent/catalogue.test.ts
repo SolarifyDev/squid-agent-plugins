@@ -1,10 +1,11 @@
 // The harness catalogue is data: how to detect a harness, start it, isolate it, give it a system prompt, and what it supports.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname, parse } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseDescriptor, buildCatalogue, launchSpec, signInHint, detectHarness, resolveExecutable, systemPromptParams, type Descriptor } from "./catalogue.ts";
+import { parseDescriptor, buildCatalogue, launchSpec, writeHarnessFiles, signInHint, detectHarness, resolveExecutable, systemPromptParams, type Descriptor } from "./catalogue.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const harnessDir = join(here, "..", "harnesses");
@@ -73,13 +74,13 @@ for (const flag of ["--dangerously-skip-permissions", "--yolo", "--auto-approve"
 
 test("no shipped descriptor carries a flag that skips permission requests", () => {
   for (const source of sources) {
-    const all = [...source.acp.args, ...source.isolation.args].join(" ");
+    const all = [...source.acp.args, ...(source.isolation.args ?? []), ...(source.localTools?.args ?? [])].join(" ");
     assert.doesNotMatch(all, /skip|yolo|dangerous|auto-?approve|bypass|allow-?all/i, source.id);
   }
 });
 
 test("required fields are checked with a message that names the descriptor and the field", () => {
-  for (const field of ["id", "displayName", "detect", "acp", "permissions", "systemPrompt", "capabilities"])
+  for (const field of ["id", "displayName", "detect", "acp"])
     assert.throws(() => parseDescriptor(variant((d) => delete d[field])), new RegExp(field));
 });
 
@@ -87,8 +88,10 @@ test("an id that could be a path or command is refused", () => {
   for (const id of ["../x", "a b", "A", "", "x/y"]) assert.throws(() => parseDescriptor(variant((d) => (d.id = id))), /id/);
 });
 
-test("only stdio MCP is supported", () => {
-  assert.throws(() => parseDescriptor(variant((d) => (d.mcp = "http"))), /mcp/);
+test("MCP goes over stdio (the default) or http; nothing else", () => {
+  assert.equal(parseDescriptor(variant((d) => (d.mcp = "http"))).mcp, "http");
+  assert.equal(parseDescriptor(variant((d) => delete d.mcp)).mcp, "stdio");
+  assert.throws(() => parseDescriptor(variant((d) => (d.mcp = "sse"))), /mcp/);
 });
 
 test("the catalogue refuses two descriptors with one id", () => {
@@ -99,7 +102,7 @@ test("the catalogue looks a harness up by id only, and an unknown id is not foun
   const catalogue = buildCatalogue(sources);
 
   assert.equal(catalogue.get("antigravity")?.displayName, "Antigravity");
-  for (const id of ["bash", "sh", "../../bin/sh", "/bin/sh", "claude-code", "", "constructor", "__proto__", "toString"]) assert.equal(catalogue.get(id), undefined, id);
+  for (const id of ["bash", "sh", "../../bin/sh", "/bin/sh", "no-such-tool", "", "constructor", "__proto__", "toString"]) assert.equal(catalogue.get(id), undefined, id);
 });
 
 test("the system prompt goes where the descriptor says in session/new's _meta", () => {
@@ -173,4 +176,90 @@ test("resolveExecutable finds a command on PATH and nothing for a name that is n
 
 test("the descriptor's own command cannot be a path chosen by anything but the descriptor", () => {
   assert.throws(() => parseDescriptor(variant((d) => (d.detect.command = ""))), /command/);
+});
+
+// ── Files a descriptor writes into the harness's own directory ───────
+
+test("a settings file a descriptor writes stays inside the harness's own directory", () => {
+  for (const path of ["../outside.txt", "/etc/passwd", "a/../../b", "C:\\x"]) {
+    if (path === "C:\\x" && process.platform !== "win32") continue;
+    assert.throws(() => parseDescriptor(variant((d) => (d.localTools = { files: [{ path, content: "x" }] }))), /inside the harness's own directory/, path);
+  }
+});
+
+test("the files are written with the placeholders filled in, privately", () => {
+  const home = mkdtempSync(join(tmpdir(), "sqa-home-"));
+  const d = parseDescriptor(variant((x) => (x.localTools = { files: [{ path: "cfg/settings.json", content: '{"dir":"{harnessHome}","tool":"{toolPath}"}' }] })));
+
+  writeHarnessFiles(d, home, "/bin/tool");
+
+  assert.equal(readFileSync(join(home, "cfg", "settings.json"), "utf8"), `{"dir":"${home}","tool":"/bin/tool"}`);
+});
+
+test("a private home points HOME and every per-user folder into the harness's own directory", () => {
+  const spec = launchSpec(parseDescriptor(variant((x) => (x.isolation = { privateHome: true }))), "/bin/tool", "/data/harness/x");
+
+  for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) assert.ok(spec.env[name].startsWith(join("/data/harness/x", "home")), name);
+});
+
+// ── The keychain with a private home (macOS) ─────────────────────────
+
+import { symlinkSync, lstatSync, readlinkSync, existsSync, mkdirSync as mkdir, writeFileSync as write, rmSync as rm } from "node:fs";
+
+function privateHomeRig() {
+  const real = mkdtempSync(join(tmpdir(), "sqa-real-"));
+  mkdir(join(real, "Library", "Keychains"), { recursive: true });
+  write(join(real, "Library", "Keychains", "login.keychain-db"), "the person's keychain");
+  const home = mkdtempSync(join(tmpdir(), "sqa-priv-"));
+  const d = parseDescriptor(variant((x) => (x.isolation = { privateHome: true })));
+  return { real, home, d };
+}
+
+test("macOS: the private home gets ONE link, Library/Keychains to the person's own, and nothing else of theirs", { skip: process.platform === "win32" }, () => {
+  const { real, home, d } = privateHomeRig();
+
+  writeHarnessFiles(d, home, "/bin/tool", { realHome: real, platform: "darwin" });
+
+  const link = join(home, "home", "Library", "Keychains");
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.equal(readlinkSync(link), join(real, "Library", "Keychains"));
+  assert.equal(readFileSync(join(link, "login.keychain-db"), "utf8"), "the person's keychain");
+  for (const entry of readdirSync(join(home, "home"), { recursive: true, withFileTypes: true })) if (entry.isSymbolicLink()) assert.equal(join(entry.parentPath, entry.name), link, "any other link");
+});
+
+test("the link is made again idempotently, and a real folder the tool made there is left alone", { skip: process.platform === "win32" }, () => {
+  const { real, home, d } = privateHomeRig();
+  writeHarnessFiles(d, home, "/bin/tool", { realHome: real, platform: "darwin" });
+  writeHarnessFiles(d, home, "/bin/tool", { realHome: real, platform: "darwin" });
+  assert.equal(readlinkSync(join(home, "home", "Library", "Keychains")), join(real, "Library", "Keychains"));
+
+  const other = privateHomeRig();
+  mkdir(join(other.home, "home", "Library", "Keychains"), { recursive: true });
+  write(join(other.home, "home", "Library", "Keychains", "own"), "x");
+  writeHarnessFiles(other.d, other.home, "/bin/tool", { realHome: other.real, platform: "darwin" });
+  assert.equal(lstatSync(join(other.home, "home", "Library", "Keychains")).isSymbolicLink(), false);
+});
+
+test("no link is made on other platforms, without a private home, or when the person has no keychain folder", () => {
+  const { real, home, d } = privateHomeRig();
+  writeHarnessFiles(d, home, "/bin/tool", { realHome: real, platform: "linux" });
+  assert.equal(existsSync(join(home, "home", "Library", "Keychains")), false);
+
+  const none = mkdtempSync(join(tmpdir(), "sqa-none-"));
+  writeHarnessFiles(d, mkdtempSync(join(tmpdir(), "sqa-p2-")), "/bin/tool", { realHome: none, platform: "darwin" });
+  assert.equal(existsSync(join(none, "Library")), false);
+
+  const home2 = mkdtempSync(join(tmpdir(), "sqa-p3-"));
+  writeHarnessFiles(parseDescriptor(variant((x) => (x.isolation = { args: ["--x"] }))), home2, "/bin/tool", { realHome: real, platform: "darwin" });
+  assert.equal(existsSync(join(home2, "home")), false);
+});
+
+test("removing a harness home removes the link and never follows it into the person's keychain", { skip: process.platform === "win32" }, () => {
+  const { real, home, d } = privateHomeRig();
+  writeHarnessFiles(d, home, "/bin/tool", { realHome: real, platform: "darwin" });
+
+  rm(home, { recursive: true, force: true });
+
+  assert.equal(existsSync(home), false);
+  assert.equal(readFileSync(join(real, "Library", "Keychains", "login.keychain-db"), "utf8"), "the person's keychain");
 });

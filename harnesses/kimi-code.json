@@ -1,0 +1,33 @@
+{
+  "id": "kimi-code",
+  "registryId": "kimi-code",
+  "displayName": "Kimi Code",
+  "detect": {
+    "command": "kimi-code",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "kimi-code",
+    "args": [
+      "acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Kimi Code; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "signIn": {
+    "args": [
+      "login"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

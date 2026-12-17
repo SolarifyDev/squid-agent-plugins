@@ -2,12 +2,12 @@
 // notice when the computer has slept, and stop cleanly (cancel running work, close harnesses, remove folders).
 
 import { SquidApi, RunnerRevokedError, AbortedError, retrying, type Harness, type Me } from "./api.ts";
-import { detectHarness, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
+import { detectHarness, type Action, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
 import { RunWorker, Connectivity, defaultSettings, type Settings } from "./worker.ts";
 import { runCommand } from "./command.ts";
 import { notSignedInProblem, type ProbeResult } from "./probe.ts";
 import type { HarnessSessions } from "./session.ts";
-import type { Out } from "./ui.ts";
+import { harnessLines, type Out } from "./ui.ts";
 
 export const protocolVersion = 1;
 
@@ -25,8 +25,15 @@ export type RunnerDeps = {
   detect?: (descriptor: Descriptor) => Promise<Detected>;
   // Opens the harness once in its isolated directory to see whether it is signed in (no prompt, no Squid).
   probe: (descriptor: Descriptor, executable: string) => Promise<ProbeResult>;
-  // A harness that is installed but signed out: the person may be offered the sign-in here (interactive terminal) or told how.
-  onSignInNeeded?: (descriptor: Descriptor) => Promise<void>;
+  // Something the harness needs before it is ready that is not about the tool itself: an adapter that has to be installed (returns what to do).
+  prerequisite?: (descriptor: Descriptor, installed: Detected) => { action: Action; problem: string } | undefined;
+  // Whether the safety check was passed on this computer for this version of the tool and this descriptor.
+  checked?: (descriptor: Descriptor, installed: Detected) => boolean;
+  // A harness that needs the person to do something (sign in, run the check, install an adapter): offered at a terminal, or the command is printed.
+  // `mayAsk` is false while another tool is already answering: then the command is only printed.
+  onActionNeeded?: (descriptor: Descriptor, action: Action, mayAsk: boolean) => Promise<void>;
+  // Forget a passed check (the tool ran something without asking).
+  invalidateCheck?: (descriptor: Descriptor) => void;
 };
 
 export type RunnerResult = "stopped" | "revoked";
@@ -56,8 +63,13 @@ export function watchForSleep(options: { now: () => number; intervalMs: number; 
 
 // ── The runner ───────────────────────────────────────────────────────
 
+// What Squid is told about the tools: only those found on this computer. `connect` and `status` must say the same, since the last one to speak is what Squid shows.
+export function harnessesToReport(found: Detected[]): Harness[] {
+  return found.filter((one) => one.executable !== null).map(toHarness);
+}
+
 function toHarness(found: Detected): Harness {
-  return { id: found.id, displayName: found.displayName, version: found.version, ready: found.ready, problem: found.problem };
+  return { id: found.id, displayName: found.displayName, version: found.version, ready: found.ready, problem: found.problem, action: found.ready ? null : (found.action ?? (found.needsSignIn ? "sign-in" : null)) };
 }
 
 export class Runner {
@@ -87,13 +99,14 @@ export class Runner {
 
     this.checkProtocol(me);
     this.banner(me);
-    await this.offerSignIn(stop);
+    // Beside the work, never before it: a question nobody answers must not keep the computer offline.
+    void this.offerSetup(stop).catch((error) => this.deps.out.warn((error as Error).message));
 
     const watch = watchForSleep({ now: this.deps.now ?? Date.now, intervalMs: this.settings.wakeCheckMs, gapMs: this.settings.wakeGapMs, onWake: () => this.onWake() });
     let presence: NodeJS.Timeout | undefined;
     const schedule = () => {
       // Often while a harness waits for its sign-in (it may be done from another terminal), rarely otherwise.
-      presence = setTimeout(() => void this.refreshAndAnnounce().finally(() => !stop.aborted && schedule()), this.signedOut.length > 0 ? this.settings.signInRecheckMs : this.settings.presenceMs);
+      presence = setTimeout(() => void this.refreshAndAnnounce().finally(() => !stop.aborted && schedule()), this.waiting.length > 0 ? this.settings.signInRecheckMs : this.settings.presenceMs);
       presence.unref?.();
     };
     schedule();
@@ -124,10 +137,14 @@ export class Runner {
     if (!installed.ready || !installed.executable) return installed;
     if (known?.ready) return { ...installed, ready: true };
 
-    const probe = await this.deps.probe(descriptor, installed.executable);
-    if (probe.ok) return installed;
+    const needed = this.deps.prerequisite?.(descriptor, installed);
+    if (needed) return { ...installed, ready: false, action: needed.action, problem: needed.problem };
 
-    return { ...installed, ready: false, needsSignIn: probe.signedOut, problem: probe.signedOut ? notSignedInProblem : `Could not start: ${probe.message}` };
+    const probe = await this.deps.probe(descriptor, installed.executable);
+    if (!probe.ok) return { ...installed, ready: false, needsSignIn: probe.signedOut, action: probe.signedOut ? "sign-in" : null, problem: probe.signedOut ? notSignedInProblem : `Could not start: ${probe.message}` };
+
+    if (this.deps.checked && !this.deps.checked(descriptor, installed)) return { ...installed, ready: false, action: "check", problem: "Safety check needed" };
+    return installed;
   }
 
   // A run asks for a harness that is not ready: look again first, it may have been signed in since.
@@ -145,17 +162,37 @@ export class Runner {
     const known = this.detected.get(descriptor.id);
     if (!known || known.needsSignIn) return;
 
-    this.detected.set(descriptor.id, { ...known, ready: false, needsSignIn: true, problem: notSignedInProblem });
+    this.detected.set(descriptor.id, { ...known, ready: false, needsSignIn: true, action: "sign-in", problem: notSignedInProblem });
     this.deps.out.event(`${descriptor.displayName} is signed out for Squid. Run \`${runCommand} sign-in ${descriptor.id}\` on this computer.`);
     void this.announce(this.halt).catch(() => {});
   }
 
-  private get signedOut(): Descriptor[] {
-    return this.deps.catalogue.all().filter((d) => this.detected.get(d.id)?.needsSignIn);
+  // The harnesses waiting for the person to do something, with what.
+  private get waiting(): { descriptor: Descriptor; action: Action }[] {
+    return this.deps.catalogue.all().flatMap((descriptor) => {
+      const action = this.detected.get(descriptor.id)?.action;
+      return action ? [{ descriptor, action }] : [];
+    });
+  }
+
+  // A harness stopped by the tripwire must pass the safety check again before it answers.
+  markNeedsCheck(descriptor: Descriptor, what = "it ran something without asking"): void {
+    this.deps.invalidateCheck?.(descriptor);
+    const known = this.detected.get(descriptor.id);
+    if (!known || known.action === "check") return;
+
+    this.detected.set(descriptor.id, { ...known, ready: false, action: "check", problem: "Safety check needed" });
+    this.deps.out.event(`${descriptor.displayName} was stopped: ${what}. It must pass the safety check again: ${runCommand} check ${descriptor.id}`);
+    void this.announce(this.halt).catch(() => {});
+  }
+
+  // Only tools found on this computer are reported: a listed agent that is not installed is not mentioned at all.
+  private reported(): Detected[] {
+    return [...this.detected.values()].filter((found) => this.deps.catalogue.get(found.id)?.kind !== "listed" || found.executable !== null);
   }
 
   private body() {
-    return { ...this.deps.identity, harnesses: [...this.detected.values()].map(toHarness) };
+    return { ...this.deps.identity, harnesses: harnessesToReport(this.reported()) };
   }
 
   private async announce(stop: AbortSignal): Promise<Me | undefined> {
@@ -175,13 +212,14 @@ export class Runner {
     }
   }
 
-  // Once, at the start: each signed-out harness is offered its sign-in (or the command is printed); afterwards the readiness is checked again.
-  private async offerSignIn(stop: AbortSignal): Promise<void> {
-    const waiting = this.signedOut;
-    if (waiting.length === 0 || !this.deps.onSignInNeeded) return;
+  // Once, at the start: what each tool still needs. The person is asked only when no tool can answer yet; otherwise the commands are printed and they choose when.
+  private async offerSetup(stop: AbortSignal): Promise<void> {
+    const waiting = this.waiting;
+    if (waiting.length === 0 || !this.deps.onActionNeeded) return;
 
-    for (const descriptor of waiting) if (!stop.aborted) await this.deps.onSignInNeeded(descriptor);
-    await this.refreshAndAnnounce();
+    const mayAsk = ![...this.detected.values()].some((found) => found.ready);
+    for (const { descriptor, action } of waiting) if (!stop.aborted) await this.deps.onActionNeeded(descriptor, action, mayAsk);
+    if (!stop.aborted) await this.refreshAndAnnounce();
   }
 
   private async refreshAndAnnounce(): Promise<void> {
@@ -195,11 +233,13 @@ export class Runner {
 
   private banner(me: Me): void {
     const { out, api, identity } = this.deps;
-    const found = [...this.detected.values()];
+    const found = this.reported();
 
     out.say(`Connected to ${api.server.origin} as ${me.owner}. This computer shows up in Squid as "${identity.name}".`);
-    for (const harness of found.filter((f) => f.ready)) out.say(`Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}`);
-    for (const harness of found.filter((f) => !f.ready)) out.say(`Not ready: ${harness.displayName} (${harness.problem})`);
+    const { installed, notInstalled } = harnessLines(found);
+    for (const harness of installed.filter((f) => f.ready)) out.say(`Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}`);
+    for (const harness of installed.filter((f) => !f.ready)) out.say(`Not ready: ${harness.displayName} (${harness.problem})`);
+    if (notInstalled) out.say(`Also works with, once installed: ${notInstalled}`);
     if (!found.some((f) => f.ready)) out.say("No supported AI tool is ready on this computer, so Squid cannot use it yet. Install one, then start squid-agent again.");
 
     out.say(`Waiting for questions from Squid. Press Ctrl-C to stop.`);
@@ -270,7 +310,7 @@ export class Runner {
     if (after) await this.waitHeartbeating(run, after.done);
     if (this.revoked || this.workers.get(run.id) !== entry) return;
 
-    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), onSignedOut: (descriptor) => this.markSignedOut(descriptor), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
+    entry.worker = new RunWorker(run, { api: this.deps.api, sessions: this.deps.sessions, catalogue: this.deps.catalogue, out: this.deps.out, settings: this.settings, link: this.link, detect: (descriptor) => this.detect(descriptor), onSignedOut: (descriptor) => this.markSignedOut(descriptor), onTripwire: (descriptor, what) => this.markNeedsCheck(descriptor, what), halt: this.halt, abandon: this.abandon.signal, onRevoked: () => void this.markRevoked() });
     await entry.worker.execute();
   }
 

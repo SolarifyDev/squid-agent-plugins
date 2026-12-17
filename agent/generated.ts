@@ -4,6 +4,38 @@ export const runnerVersion: string = "0.1.0";
 
 export const harnessSources: unknown[] = [
   {
+    "id": "amp",
+    "registryId": "amp-acp",
+    "displayName": "Amp",
+    "detect": {
+      "command": "amp-acp",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "amp-acp",
+      "args": []
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "files": [
+        {
+          "path": "home/.config/amp/settings.json",
+          "content": "{\"amp.tools.disable\":[\"builtin:*\"]}\n"
+        }
+      ]
+    },
+    "permissions": {},
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs",
+      "docs": "https://ampcode.com/docs/cli/settings: amp.tools.disable takes builtin:<tool> names and * globs; user settings ~/.config/amp/settings.json (the private XDG config home). builtin:* is the glob form, not an example from the page. Not run live."
+    }
+  },
+  {
     "id": "antigravity",
     "displayName": "Antigravity",
     "detect": {
@@ -60,6 +92,1293 @@ export const harnessSources: unknown[] = [
     },
     "env": {
       "pass": []
+    },
+    "localTools": {
+      "files": [
+        {
+          "path": "antigravity-cli/settings.json",
+          "content": "{\"toolPermission\":\"strict\",\"permissions\":{\"deny\":[\"command(*)\",\"unsandboxed(*)\",\"read_file(*)\",\"write_file(*)\",\"read_url(*)\",\"execute_url(*)\"]}}\n"
+        }
+      ]
+    },
+    "tripwire": {
+      "allowReadsUnderHome": true
+    },
+    "checked": {
+      "status": "live",
+      "version": "1.5.32",
+      "docs": "Deny-rule file supplied from the owner's live run of agy 1.5.32 (permissions.deny with command(*), read_file(*), write_file(*), read_url(*), execute_url(*) ended calls failed at once with no request). Its own quiet tools (search_web, list_resources, invoke_subagent, ...) run unasked and pass the tripwire by rule, recorded by name; the check proves by behaviour, also through a subagent."
+    },
+    "registryId": "antigravity-acp"
+  },
+  {
+    "id": "auggie",
+    "registryId": "auggie",
+    "displayName": "Auggie",
+    "detect": {
+      "command": "auggie",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "auggie",
+      "args": [
+        "--acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "files": [
+        {
+          "path": "home/.augment/settings.json",
+          "content": "{\"toolPermissions\":[{\"toolName\":\"bash\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"edit\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"write\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"read\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"web-fetch\",\"permission\":{\"type\":\"deny\"}},{\"toolName\":\"web-search\",\"permission\":{\"type\":\"deny\"}}]}\n"
+        }
+      ]
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "login"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs",
+      "docs": "https://docs.augmentcode.com/cli/permissions: toolPermissions with {type: deny} for bash, edit, write, read, web-fetch, web-search; ~/.augment/settings.json (the private home). Not run live."
+    }
+  },
+  {
+    "id": "claude-code",
+    "displayName": "Claude Code",
+    "detect": {
+      "command": "claude",
+      "versionArgs": [
+        "--version"
+      ],
+      "fallbackPaths": [
+        "~/.local/bin/claude"
+      ]
+    },
+    "acp": {
+      "command": "claude",
+      "args": []
+    },
+    "adapter": {
+      "package": "@agentclientprotocol/claude-agent-acp",
+      "version": "0.118.0",
+      "integrity": "sha512-DCwsLkDU8hkl3uBw1rBtUOht0P1VcySlaC7+quGwYFQF4lwFmraqqLorVMXr917uX2myGLfiBcH2xK9iKf1WrA==",
+      "bin": "dist/index.js"
+    },
+    "isolation": {
+      "privateHome": true,
+      "env": {
+        "CLAUDE_CONFIG_DIR": "{harnessHome}/claude",
+        "CLAUDE_CODE_EXECUTABLE": "{toolPath}"
+      }
+    },
+    "localTools": {
+      "meta": {
+        "disableBuiltInTools": true,
+        "claudeCode": {
+          "options": {
+            "settingSources": []
+          }
+        }
+      }
+    },
+    "signIn": {
+      "args": [
+        "auth",
+        "login"
+      ]
+    },
+    "permissions": {
+      "nameFields": [
+        "name"
+      ],
+      "titleFormats": [
+        "{server}: {tool}"
+      ],
+      "normalizeServer": true
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    },
+    "registryId": "claude-acp"
+  },
+  {
+    "id": "cline",
+    "registryId": "cline",
+    "displayName": "Cline",
+    "detect": {
+      "command": "cline",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "cline",
+      "args": [
+        "--acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true,
+      "env": {
+        "CLINE_DIR": "{harnessHome}/cline"
+      }
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Cline; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "auth"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "codex",
+    "displayName": "Codex",
+    "detect": {
+      "command": "codex",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "codex",
+      "args": []
+    },
+    "adapter": {
+      "package": "@agentclientprotocol/codex-acp",
+      "version": "2.16.0",
+      "integrity": "sha512-f5s88idNuplfN+nIULVmw3tqGGUlJZQ9gMaprpFOksb+KCx9HJ1BmRKv6XhJ67I3Fw4qVctNWO5W9gxpwKcJ0w==",
+      "bin": "dist/index.js"
+    },
+    "isolation": {
+      "privateHome": true,
+      "env": {
+        "CODEX_HOME": "{harnessHome}/codex",
+        "CODEX_PATH": "{toolPath}"
+      }
+    },
+    "localTools": {
+      "files": [
+        {
+          "path": "codex/config.toml",
+          "content": "web_search = \"disabled\"\nproject_doc_max_bytes = 0\n\n[features]\nshell_tool = false\nunified_exec = false\napps = false\nbrowser_use = false\nbrowser_use_external = false\nbrowser_use_full_cdp_access = false\ncomputer_use = false\nin_app_browser = false\nhooks = false\nmemories = false\ngoals = false\nimage_generation = false\nmulti_agent = false\nplugins = false\nremote_plugin = false\nplugin_sharing = false\nskill_mcp_dependency_install = false\ndaemon_updates = false\nin_app_updates = false\n"
+        }
+      ]
+    },
+    "signIn": {
+      "args": [
+        "login"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    },
+    "registryId": "codex-acp",
+    "permissions": {
+      "mcpTool": {
+        "serverField": "rawInput.server",
+        "toolField": "rawInput.tool"
+      },
+      "requestFlag": "_meta.is_mcp_tool_approval",
+      "normalizeServer": true
+    }
+  },
+  {
+    "id": "cursor",
+    "registryId": "cursor",
+    "displayName": "Cursor",
+    "detect": {
+      "command": "cursor-agent",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "cursor-agent",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Cursor; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "login"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "devin",
+    "registryId": "devin",
+    "displayName": "Devin",
+    "detect": {
+      "command": "devin",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "devin",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Devin; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "auth",
+        "login"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "factory-droid",
+    "registryId": "factory-droid",
+    "displayName": "Factory Droid",
+    "detect": {
+      "command": "droid",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "droid",
+      "args": [
+        "exec",
+        "--output-format",
+        "acp-daemon"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Factory Droid; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "signIn": {
+      "args": []
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "gemini-cli",
+    "displayName": "Gemini CLI",
+    "detect": {
+      "command": "gemini",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "gemini",
+      "args": [
+        "--acp",
+        "--extensions",
+        "none"
+      ]
+    },
+    "isolation": {
+      "privateHome": true,
+      "env": {
+        "GEMINI_CLI_HOME": "{harnessHome}/gemini"
+      }
+    },
+    "localTools": {
+      "files": [
+        {
+          "path": "gemini/.gemini/settings.json",
+          "content": "{\"tools\":{\"exclude\":[\"run_shell_command\",\"write_file\",\"replace\",\"read_file\",\"read_many_files\",\"list_directory\",\"glob\",\"search_file_content\",\"grep_search\",\"web_fetch\",\"google_web_search\",\"save_memory\",\"write_todos\",\"activate_skill\"]},\"general\":{\"disableAutoUpdate\":true},\"hooksConfig\":{\"enabled\":false}}\n"
+        }
+      ]
+    },
+    "signIn": {
+      "args": []
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    },
+    "registryId": "gemini",
+    "permissions": {
+      "mcpTool": {
+        "serverField": "_meta.gemini-cli.mcp.server_name",
+        "toolField": "_meta.gemini-cli.mcp.tool_name"
+      }
+    }
+  },
+  {
+    "id": "github-copilot-cli",
+    "displayName": "GitHub Copilot CLI",
+    "detect": {
+      "command": "copilot",
+      "versionArgs": [
+        "--version"
+      ],
+      "versionPattern": "(\\d+\\.\\d+\\.\\d+)"
+    },
+    "acp": {
+      "command": "copilot",
+      "args": [
+        "--acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true,
+      "env": {
+        "COPILOT_HOME": "{harnessHome}/copilot"
+      }
+    },
+    "localTools": {
+      "args": [
+        "--disable-builtin-mcps",
+        "--no-custom-instructions",
+        "--no-ask-user",
+        "--no-auto-update",
+        "--no-remote",
+        "--excluded-tools=bash,write_bash,read_bash,stop_bash,list_bash,view,create,edit,web_fetch,grep,glob,task,sql,skill"
+      ]
+    },
+    "signIn": {
+      "args": [
+        "login"
+      ]
+    },
+    "mcp": "http",
+    "checked": {
+      "status": "live",
+      "version": "1.0.49"
+    },
+    "registryId": "github-copilot-cli",
+    "capabilities": {
+      "endsTurnOnRejection": true
+    },
+    "permissions": {
+      "requestKind": "other"
+    }
+  },
+  {
+    "id": "goose",
+    "registryId": "goose",
+    "displayName": "goose",
+    "detect": {
+      "command": "goose",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "goose",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true,
+      "env": {
+        "GOOSE_PATH_ROOT": "{harnessHome}/goose"
+      }
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of goose; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "configure"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "grok-build",
+    "registryId": "grok-build",
+    "displayName": "Grok Build",
+    "detect": {
+      "command": "grok",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "grok",
+      "args": [
+        "agent",
+        "stdio"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Grok Build; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "login"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "junie",
+    "registryId": "junie",
+    "displayName": "Junie",
+    "detect": {
+      "command": "junie",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "junie",
+      "args": [
+        "--acp=true"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Junie; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "kilo",
+    "registryId": "kilo",
+    "displayName": "Kilo",
+    "detect": {
+      "command": "kilo",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "kilo",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Kilo; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "auth",
+        "login"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "kimi-code",
+    "registryId": "kimi-code",
+    "displayName": "Kimi Code",
+    "detect": {
+      "command": "kimi-code",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "kimi-code",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Kimi Code; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "login"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "kiro",
+    "registryId": "kiro",
+    "displayName": "Kiro",
+    "detect": {
+      "command": "kiro-cli",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "kiro-cli",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Kiro; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "login"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "mistral-vibe",
+    "registryId": "mistral-vibe",
+    "displayName": "Mistral Vibe",
+    "detect": {
+      "command": "vibe-acp",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "vibe-acp",
+      "args": []
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Mistral Vibe; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "opencode",
+    "registryId": "opencode",
+    "displayName": "OpenCode",
+    "detect": {
+      "command": "opencode",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "opencode",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "env": {
+        "OPENCODE_CONFIG_CONTENT": "{\"permission\":{\"bash\":\"deny\",\"edit\":\"deny\",\"webfetch\":\"deny\"},\"tools\":{\"bash\":false,\"write\":false,\"edit\":false,\"patch\":false,\"read\":false,\"grep\":false,\"glob\":false,\"list\":false,\"webfetch\":false}}"
+      }
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "auth",
+        "login"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "qoder",
+    "registryId": "qoder",
+    "displayName": "Qoder",
+    "detect": {
+      "command": "qodercli",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "qodercli",
+      "args": [
+        "--acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "no documented switch for the local tools of Qoder; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    },
+    "permissions": {},
+    "signIn": {
+      "args": [
+        "login"
+      ]
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs"
+    }
+  },
+  {
+    "id": "qwen-code",
+    "registryId": "qwen-code",
+    "displayName": "Qwen Code",
+    "detect": {
+      "command": "qwen",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "qwen",
+      "args": [
+        "--acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "files": [
+        {
+          "path": "qwen/settings.json",
+          "content": "{\"permissions\":{\"deny\":[\"Bash\",\"Read\",\"Edit\",\"Write\",\"Grep\",\"Glob\",\"ListFiles\",\"WebFetch\",\"NotebookEdit\",\"Agent\"]}}\n"
+        },
+        {
+          "path": "home/.qwen/settings.json",
+          "content": "{\"permissions\":{\"deny\":[\"Bash\",\"Read\",\"Edit\",\"Write\",\"Grep\",\"Glob\",\"ListFiles\",\"WebFetch\",\"NotebookEdit\",\"Agent\"]}}\n"
+        }
+      ],
+      "env": {
+        "QWEN_HOME": "{harnessHome}/qwen"
+      }
+    },
+    "permissions": {},
+    "signIn": {
+      "args": []
+    },
+    "mcp": "stdio",
+    "checked": {
+      "status": "docs",
+      "docs": "https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/: permissions.deny with a bare tool name denies every call; QWEN_HOME relocates ~/.qwen. The docs name no web search rule, so a web search is left to the tripwire and the check. Not run live."
+    }
+  }
+];
+
+// Generated from registry/registry.json (a pinned copy of https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json).
+export const listedSources: unknown[] = [
+  {
+    "id": "autohand",
+    "registryId": "autohand",
+    "displayName": "Autohand Code",
+    "detect": {
+      "command": "autohand",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "autohand",
+      "args": [
+        "--acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "bob",
+    "registryId": "bob",
+    "displayName": "Bob",
+    "detect": {
+      "command": "bob",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "bob",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "codebuddy-code",
+    "registryId": "codebuddy-code",
+    "displayName": "Codebuddy Code",
+    "detect": {
+      "command": "codebuddy-code",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "codebuddy-code",
+      "args": [
+        "--acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "cortex-code",
+    "registryId": "cortex-code",
+    "displayName": "Cortex Code",
+    "detect": {
+      "command": "cortex",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "cortex",
+      "args": [
+        "acp",
+        "serve"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "corust-agent",
+    "registryId": "corust-agent",
+    "displayName": "Corust Agent",
+    "detect": {
+      "command": "corust-agent-acp",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "corust-agent-acp",
+      "args": []
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "crow-cli",
+    "registryId": "crow-cli",
+    "displayName": "crow-cli",
+    "detect": {
+      "command": "crow-cli",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "crow-cli",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "deepagents",
+    "registryId": "deepagents",
+    "displayName": "DeepAgents",
+    "detect": {
+      "command": "deepagents-acp",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "deepagents-acp",
+      "args": []
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "dimcode",
+    "registryId": "dimcode",
+    "displayName": "DimCode",
+    "detect": {
+      "command": "dimcode",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "dimcode",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "dirac",
+    "registryId": "dirac",
+    "displayName": "Dirac",
+    "detect": {
+      "command": "dirac-cli",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "dirac-cli",
+      "args": [
+        "--acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "fast-agent",
+    "registryId": "fast-agent",
+    "displayName": "fast-agent",
+    "detect": {
+      "command": "fast-agent-acp",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "fast-agent-acp",
+      "args": [
+        "-x"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "gitlab-duo",
+    "registryId": "gitlab-duo",
+    "displayName": "GitLab Duo",
+    "detect": {
+      "command": "duo-darwin-arm64",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "duo-darwin-arm64",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "glm-acp-agent",
+    "registryId": "glm-acp-agent",
+    "displayName": "GLM Agent",
+    "detect": {
+      "command": "glm-acp-agent",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "glm-acp-agent",
+      "args": []
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "harn",
+    "registryId": "harn",
+    "displayName": "Harn",
+    "detect": {
+      "command": "harn",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "harn",
+      "args": [
+        "serve",
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "kimchi",
+    "registryId": "kimchi",
+    "displayName": "Kimchi",
+    "detect": {
+      "command": "kimchi",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "kimchi",
+      "args": [
+        "--mode",
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "kimi",
+    "registryId": "kimi",
+    "displayName": "Kimi CLI (Legacy)",
+    "detect": {
+      "command": "kimi",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "kimi",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "minimax-code",
+    "registryId": "minimax-code",
+    "displayName": "MiniMax Code",
+    "detect": {
+      "command": "code-acp",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "code-acp",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "minion-code",
+    "registryId": "minion-code",
+    "displayName": "Minion Code",
+    "detect": {
+      "command": "minion-code",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "minion-code",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "muse-code",
+    "registryId": "muse-code",
+    "displayName": "Muse Code",
+    "detect": {
+      "command": "muse",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "muse",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "nova",
+    "registryId": "nova",
+    "displayName": "Nova",
+    "detect": {
+      "command": "nova",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "nova",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "pi-acp",
+    "registryId": "pi-acp",
+    "displayName": "pi ACP",
+    "detect": {
+      "command": "pi-acp",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "pi-acp",
+      "args": []
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "poolside",
+    "registryId": "poolside",
+    "displayName": "Poolside",
+    "detect": {
+      "command": "pool-darwin-arm64",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "pool-darwin-arm64",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "sigit",
+    "registryId": "sigit",
+    "displayName": "siGit Code",
+    "detect": {
+      "command": "sigit",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "sigit",
+      "args": []
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "stakpak",
+    "registryId": "stakpak",
+    "displayName": "Stakpak",
+    "detect": {
+      "command": "stakpak",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "stakpak",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+    }
+  },
+  {
+    "id": "vtcode",
+    "registryId": "vtcode",
+    "displayName": "VT Code",
+    "detect": {
+      "command": "vtcode",
+      "versionArgs": [
+        "--version"
+      ]
+    },
+    "acp": {
+      "command": "vtcode",
+      "args": [
+        "acp"
+      ]
+    },
+    "isolation": {
+      "privateHome": true
+    },
+    "localTools": {
+      "unswitchable": "listed from the ACP registry: nothing is known of its local tools; they are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
     }
   }
 ];

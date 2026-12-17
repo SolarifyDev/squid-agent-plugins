@@ -1,10 +1,11 @@
 // The commands a person types: connect, status, disconnect. Against the fake Squid, with a fake keychain and a fake harness.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { parseCli, connectCommand, statusCommand, disconnectCommand, defaultDataDir, acquireLock, type CliDeps } from "./cli.ts";
-import { buildCatalogue } from "./catalogue.ts";
+import { buildCatalogue, parseDescriptor, writeHarnessFiles, type Descriptor } from "./catalogue.ts";
+import { CheckStore } from "./checks.ts";
 import { recordingOut } from "./ui.ts";
 import { createTokenStore } from "./secrets.ts";
 import { FakeSquid, pairingCode } from "./testing/fake-squid.ts";
@@ -16,7 +17,8 @@ async function setup(t: any, over: Partial<CliDeps> = {}) {
   const dataDir = tempDir();
   const harness = writeScript(tempDir(), { turns: [{ steps: [{ text: "hi" }] }] });
   const out = recordingOut();
-  const deps: CliDeps = { out, dataDir, catalogue: buildCatalogue([fakeDescriptor(harness.script)]), env: { ...process.env, ...nodeEnv }, platform: "test-x64", hostname: "Test Computer", version: "0.1.0", proxy: { command: process.execPath, args: [] }, tokenStore: createTokenStore({ dataDir, platform: "freebsd" as NodeJS.Platform, exec: async () => ({ code: 1, stdout: "", stderr: "" }) }), settings: fastSettings, ...over };
+  const deps: CliDeps = { out, dataDir, catalogue: buildCatalogue([fakeDescriptor(harness.script)]), env: { ...process.env, ...nodeEnv }, platform: "test-x64", hostname: "Test Computer", version: "0.1.0", proxy: { command: process.execPath, args: [new URL("./main.ts", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")] }, tokenStore: createTokenStore({ dataDir, platform: "freebsd" as NodeJS.Platform, exec: async () => ({ code: 1, stdout: "", stderr: "" }) }), settings: fastSettings, ...over };
+  new CheckStore(dataDir).pass(deps.catalogue.get("fake") as Descriptor, { version: "9.9.9" }, false);
   t.after(() => squid.stop());
   return { squid, deps, out, dataDir };
 }
@@ -38,7 +40,7 @@ const shown = (out: { lines: string[] }) => out.lines.join("\n");
 // ── Reading the command line ─────────────────────────────────────────
 
 test("connect needs --server; a code must look like XXXX-XXXX", () => {
-  assert.deepEqual(parseCli(["connect", "--server", "https://s.example.com", "--code", "ABCD-1234"]), { command: "connect", server: "https://s.example.com", code: "ABCD-1234", name: undefined, dataDir: undefined, harness: undefined });
+  assert.deepEqual(parseCli(["connect", "--server", "https://s.example.com", "--code", "ABCD-1234"]), { command: "connect", server: "https://s.example.com", code: "ABCD-1234", name: undefined, dataDir: undefined, harness: undefined, yes: undefined });
   assert.throws(() => parseCli(["connect"]), /--server/);
   assert.throws(() => parseCli(["connect", "--server", "https://s", "--code", "nope"]), /code/i);
   assert.equal(parseCli(["connect", "--server", "https://s", "--code", "abcd-1234"]).code, "ABCD-1234");
@@ -262,4 +264,39 @@ test("disconnect when nothing is connected is not an error", async (t) => {
   await disconnectCommand({ command: "disconnect" }, deps);
 
   assert.match(shown(out), /nothing to disconnect|not connected/i);
+});
+
+test("disconnect removes the keychain link of a harness's private home and leaves the person's own keychain untouched", { skip: process.platform === "win32" }, async (t) => {
+  const { deps, dataDir } = await setup(t);
+  const real = tempDir("sqa-realhome-");
+  mkdirSync(join(real, "Library", "Keychains"), { recursive: true });
+  writeFileSync(join(real, "Library", "Keychains", "login.keychain-db"), "kept");
+  const descriptor = parseDescriptor(fakeDescriptor("x", { isolation: { privateHome: true } }));
+  const home = join(dataDir, "harness", "fake");
+  writeHarnessFiles(descriptor, home, "/bin/tool", { realHome: real, platform: "darwin" });
+  writeFileSync(join(dataDir, "config.json"), JSON.stringify({ server: "http://127.0.0.1:1", runnerId: "r", name: "n" }));
+  assert.equal(lstatSync(join(home, "home", "Library", "Keychains")).isSymbolicLink(), true);
+
+  await disconnectCommand({ command: "disconnect" }, deps);
+
+  assert.equal(existsSync(join(dataDir, "harness")), false);
+  assert.equal(readFileSync(join(real, "Library", "Keychains", "login.keychain-db"), "utf8"), "kept");
+});
+
+test("at run time a harness uses the transport its check recorded", async (t) => {
+  const { squid, deps, dataDir } = await setup(t);
+  const descriptor = deps.catalogue.get("fake") as Descriptor;
+  new CheckStore(dataDir).pass(descriptor, { version: "9.9.9" }, false, { transport: "http" });
+
+  const stop = new AbortController();
+  const done = connectCommand({ command: "connect", server: squid.url, code: pairingCode }, deps, stop.signal);
+  done.catch(() => {});
+  await squid.until(() => squid.announced.length > 0, "the announcement");
+  const run = squid.enqueue();
+  await squid.until(() => squid.record(run.id).finishes.length > 0, "the finish");
+  stop.abort();
+  await done;
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "completed");
+  assert.equal(JSON.parse(readFileSync(join(dataDir, "checks.json"), "utf8")).fake.transport, "http");
 });

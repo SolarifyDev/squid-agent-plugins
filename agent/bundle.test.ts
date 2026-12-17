@@ -12,7 +12,8 @@ const dist = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "squid-
 const plain = ["--no-experimental-strip-types", dist];
 
 function run(args: string[]) {
-  const child = spawn(process.execPath, [...plain, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+  // An empty PATH: nothing of this computer is detected, so the test does not start real tools.
+  const child = spawn(process.execPath, [...plain, ...args], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PATH: "" } });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (c) => (stdout += c));
@@ -63,7 +64,8 @@ test("connect from the bundle announces to the server, lists the catalogue's har
   agent.child.kill("SIGINT");
 
   assert.equal(await agent.exit, 0);
-  assert.deepEqual(squid.announced[0].harnesses.map((h: any) => h.id), ["antigravity"]);
+  assert.match(agent.out(), /Also works with, once installed: .*(Antigravity|Codex|OpenCode)/, "the catalogue is in the bundle");
+  assert.ok(squid.announced[0].harnesses.every((h: any) => h.ready === false), "nothing is installed with an empty PATH");
   assert.equal(squid.announced[0].name, "Bundle Test");
   assert.match(agent.out(), /Connected to .* as Mars/);
   assert.match(agent.out(), /Stopping/);

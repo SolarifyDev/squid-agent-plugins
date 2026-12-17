@@ -1,0 +1,33 @@
+{
+  "id": "cursor",
+  "registryId": "cursor",
+  "displayName": "Cursor",
+  "detect": {
+    "command": "cursor-agent",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "cursor-agent",
+    "args": [
+      "acp"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Cursor; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "signIn": {
+    "args": [
+      "login"
+    ]
+  },
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

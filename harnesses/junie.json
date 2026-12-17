@@ -1,0 +1,28 @@
+{
+  "id": "junie",
+  "registryId": "junie",
+  "displayName": "Junie",
+  "detect": {
+    "command": "junie",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "junie",
+    "args": [
+      "--acp=true"
+    ]
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Junie; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

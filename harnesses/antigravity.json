@@ -1,13 +1,76 @@
 {
   "id": "antigravity",
   "displayName": "Antigravity",
-  "detect": { "command": "agy", "versionArgs": ["--version"], "fallbackPaths": ["~/.gemini/bin/agy"] },
-  "acp": { "command": "agy", "args": ["acp"] },
-  "isolation": { "args": ["--gemini-dir", "{harnessHome}", "--include-default-customizations=false"] },
-  "signIn": { "args": ["acp", "--login", "--gemini-dir", "{harnessHome}"] },
+  "detect": {
+    "command": "agy",
+    "versionArgs": [
+      "--version"
+    ],
+    "fallbackPaths": [
+      "~/.gemini/bin/agy"
+    ]
+  },
+  "acp": {
+    "command": "agy",
+    "args": [
+      "acp"
+    ]
+  },
+  "isolation": {
+    "args": [
+      "--gemini-dir",
+      "{harnessHome}",
+      "--include-default-customizations=false"
+    ]
+  },
+  "signIn": {
+    "args": [
+      "acp",
+      "--login",
+      "--gemini-dir",
+      "{harnessHome}"
+    ]
+  },
   "mcp": "stdio",
-  "systemPrompt": { "kind": "meta", "path": ["antigravity", "systemPrompt", "append"] },
-  "permissions": { "mcpTool": { "toolName": "call_mcp_tool", "serverField": "rawInput.ServerName", "toolField": "rawInput.ToolName" } },
-  "capabilities": { "loadSession": true, "cancel": true, "usage": true, "endsTurnOnRejection": true },
-  "env": { "pass": [] }
+  "systemPrompt": {
+    "kind": "meta",
+    "path": [
+      "antigravity",
+      "systemPrompt",
+      "append"
+    ]
+  },
+  "permissions": {
+    "mcpTool": {
+      "toolName": "call_mcp_tool",
+      "serverField": "rawInput.ServerName",
+      "toolField": "rawInput.ToolName"
+    }
+  },
+  "capabilities": {
+    "loadSession": true,
+    "cancel": true,
+    "usage": true,
+    "endsTurnOnRejection": true
+  },
+  "env": {
+    "pass": []
+  },
+  "localTools": {
+    "files": [
+      {
+        "path": "antigravity-cli/settings.json",
+        "content": "{\"toolPermission\":\"strict\",\"permissions\":{\"deny\":[\"command(*)\",\"unsandboxed(*)\",\"read_file(*)\",\"write_file(*)\",\"read_url(*)\",\"execute_url(*)\"]}}\n"
+      }
+    ]
+  },
+  "tripwire": {
+    "allowReadsUnderHome": true
+  },
+  "checked": {
+    "status": "live",
+    "version": "1.5.32",
+    "docs": "Deny-rule file supplied from the owner's live run of agy 1.5.32 (permissions.deny with command(*), read_file(*), write_file(*), read_url(*), execute_url(*) ended calls failed at once with no request). Its own quiet tools (search_web, list_resources, invoke_subagent, ...) run unasked and pass the tripwire by rule, recorded by name; the check proves by behaviour, also through a subagent."
+  },
+  "registryId": "antigravity-acp"
 }

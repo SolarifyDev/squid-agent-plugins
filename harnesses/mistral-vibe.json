@@ -1,0 +1,26 @@
+{
+  "id": "mistral-vibe",
+  "registryId": "mistral-vibe",
+  "displayName": "Mistral Vibe",
+  "detect": {
+    "command": "vibe-acp",
+    "versionArgs": [
+      "--version"
+    ]
+  },
+  "acp": {
+    "command": "vibe-acp",
+    "args": []
+  },
+  "isolation": {
+    "privateHome": true
+  },
+  "localTools": {
+    "unswitchable": "no documented switch for the local tools of Mistral Vibe; its local tools are refused when they ask, stopped by the tripwire when they do not, and the safety check must prove it"
+  },
+  "permissions": {},
+  "mcp": "stdio",
+  "checked": {
+    "status": "docs"
+  }
+}

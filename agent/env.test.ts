@@ -43,3 +43,7 @@ test("the allow list is short and holds no secret-shaped name", () => {
 test("undefined values are dropped", () => {
   assert.deepEqual(harnessEnvironment({ PATH: undefined, HOME: "/h" }, []), { HOME: "/h" });
 });
+
+test("on Linux the Secret Service can be reached: the session bus address is passed on", () => {
+  assert.equal(harnessEnvironment({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", XDG_RUNTIME_DIR: "/run/user/1000" }, []).DBUS_SESSION_BUS_ADDRESS, "unix:path=/run/user/1000/bus");
+});

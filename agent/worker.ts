@@ -9,7 +9,7 @@ import { TextBatcher } from "./batcher.ts";
 import { assertGuid } from "./workdir.ts";
 import { shortId, type Out } from "./ui.ts";
 import { type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
-import type { HarnessSessions, LiveSession, TurnResult } from "./session.ts";
+import { StoppedByItselfError, TripwireError, type HarnessSessions, type LiveSession, type TurnResult } from "./session.ts";
 
 export type Settings = { pollSeconds: number; heartbeatMs: number; maxRuns: number; presenceMs: number; batchMs: number; batchChars: number; cancelGraceMs: number; wakeCheckMs: number; wakeGapMs: number; backoffScale: number; toolFlushMs: number; signInRecheckMs: number };
 
@@ -59,6 +59,7 @@ export type WorkerDeps = {
   link: Connectivity;
   detect: (descriptor: Descriptor) => Promise<Detected>;
   onSignedOut: (descriptor: Descriptor) => void;
+  onTripwire: (descriptor: Descriptor, what: string) => void;
   halt: AbortSignal;
   abandon: AbortSignal;
   onRevoked: () => void;
@@ -168,6 +169,8 @@ export class RunWorker {
 
     const detected = await this.deps.detect(descriptor);
     if (detected.needsSignIn) throw new RunRejected("HarnessNotSignedIn", signInSentence(descriptor));
+    if (detected.action === "check") throw new RunRejected("HarnessUnavailable", `${descriptor.displayName} has not passed the safety check yet. Run \`${runCommand} check ${descriptor.id}\` on that computer`);
+    if (detected.action === "install-adapter") throw new RunRejected("HarnessUnavailable", `${descriptor.displayName} needs its adapter installed. Run \`${runCommand} install ${descriptor.id}\` on that computer`);
     if (!detected.ready || !detected.executable) throw new RunRejected("HarnessUnavailable", detected.problem ?? `${descriptor.displayName} is not ready`);
 
     return { descriptor, detected, executable: detected.executable };
@@ -192,10 +195,18 @@ export class RunWorker {
   private verdict(result: { turn?: TurnResult; error?: unknown }, live: LiveSession): Verdict {
     if (this.tooLong) return { outcome: "failed", error: { kind: "HarnessFailed", message: "The answer is longer than Squid accepts" }, usage: null };
     if (this.status === "Cancelling") return { outcome: "cancelled", error: null, usage: result.turn?.usage ?? null };
+    if (result.error instanceof TripwireError) return { outcome: "failed", error: this.tripwireFailure(result.error), usage: null };
+    if (result.error instanceof StoppedByItselfError) return { outcome: "failed", error: { kind: "HarnessFailed", message: `${this.plan?.descriptor.displayName ?? "The tool"} stopped by itself (only \"Operation cancelled by user\"), so there is no answer. Try again; if it keeps happening, update the tool.`.slice(0, 190) }, usage: null };
     if (result.error) return { outcome: "failed", error: this.withHint(classifyFailure(result.error, live.stderrTail)), usage: null };
 
     const turn = result.turn as TurnResult;
     return { ...stopReasonOutcome(turn.stopReason), usage: turn.usage };
+  }
+
+  // The tool ran something without asking: the run ends as failed, in a plain sentence, and the harness must pass the check again.
+  private tripwireFailure(error: TripwireError): Failure {
+    if (this.plan) this.deps.onTripwire(this.plan.descriptor, error.what);
+    return { kind: "HarnessFailed", message: `The tool stopped: ${error.what}. Run \`${runCommand} check ${this.plan?.descriptor.id ?? ""}\` on that computer`.slice(0, 190) };
   }
 
   // A harness that is signed out in its private directory (it may be signed in elsewhere, for the person's own use) says what to run; the server keeps only 200 characters.
