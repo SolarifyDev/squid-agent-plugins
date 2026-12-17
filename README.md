@@ -265,12 +265,12 @@ No documented skills folder. Unverified: Continue documents `requestOptions.head
 
 <!-- END GENERATED: install -->
 
-## My computer: answer in Squid with your own AI tool
+## AI Agent: answer in Squid with your own AI tool
 
 `squid-agent` is a small program that runs on your computer and lets the AI tool you already use (first: Google Antigravity) answer in Squid's assistant. Squid never starts anything on your computer: the program asks Squid for work, runs your tool, and sends the answer back.
 
 ```sh
-# Squid: Settings, My computer, Connect this computer shows the code
+# Squid: your profile, AI Agent, Connect a computer shows the code
 npx github:SolarifyDev/squid-agent-plugins connect --server https://squid.example.com --code ABCD-1234
 ```
 

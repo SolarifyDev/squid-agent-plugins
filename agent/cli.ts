@@ -91,7 +91,7 @@ export function parseCli(argv: string[]): Parsed {
   if (!["connect", "status", "disconnect", "sign-in", "check", "install", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
 
   const code = values.code?.toUpperCase();
-  if (code !== undefined && !codePattern.test(code)) throw new UsageError("the pairing code looks like ABCD-1234; make a new one in Squid under Settings, My computer");
+  if (code !== undefined && !codePattern.test(code)) throw new UsageError("the pairing code looks like ABCD-1234; make a new one in Squid under your profile, AI Agent");
   if (command === "connect" && !values.server) throw new UsageError(`connect needs --server <address>, for example --server https://squid.example.com\n\n${usage}`);
 
   return { command: command as Parsed["command"], server: values.server, code, name: values.name, dataDir: values["data-dir"], harness: positionals[1], yes: values.yes };
@@ -206,7 +206,7 @@ async function pair(deps: CliDeps, server: Server, code: string, name: string): 
 
 async function storedToken(deps: CliDeps, server: Server): Promise<string> {
   const config = loadConfig(deps.dataDir);
-  if (!config) throw new UsageError(`this computer is not paired yet; make a pairing code in Squid (Settings, My computer) and run again with --code XXXX-XXXX`);
+  if (!config) throw new UsageError(`this computer is not paired yet; make a pairing code in Squid (your profile, AI Agent) and run again with --code XXXX-XXXX`);
   if (config.server !== server.base) throw new UsageError(`this computer is paired with ${config.server}, not ${server.base}. Run \`${runCommand} disconnect\` first to pair with another server.`);
 
   const stored = await deps.tokenStore.load(server.base);
@@ -426,7 +426,7 @@ export const installCommand = setupFlow;
 export async function statusCommand(_args: Parsed, deps: CliDeps): Promise<number> {
   const { out } = deps;
   const config = loadConfig(deps.dataDir);
-  if (!config) return out.say("Not connected. Make a pairing code in Squid (Settings, My computer) and run `" + runCommand + " connect --server <address> --code XXXX-XXXX`."), 1;
+  if (!config) return out.say("Not connected. Make a pairing code in Squid (your profile, AI Agent) and run `" + runCommand + " connect --server <address> --code XXXX-XXXX`."), 1;
 
   out.say(`Server: ${config.server}`);
   out.say(`Computer: ${config.name}`);
@@ -488,6 +488,6 @@ export async function disconnectCommand(_args: Parsed, deps: CliDeps): Promise<n
   rmSync(join(deps.dataDir, "harness"), { recursive: true, force: true });
 
   deps.out.say(`Disconnected from ${config.server}: the token and the remembered conversations on this computer are deleted.`);
-  deps.out.say("To finish, remove this computer in Squid (Settings, My computer, delete) so the server stops using it.");
+  deps.out.say("To finish, remove this computer in Squid (your profile, AI Agent, Remove) so the server stops using it.");
   return 0;
 }
