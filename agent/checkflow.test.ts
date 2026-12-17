@@ -455,6 +455,24 @@ test("status lists only installed tools as ready or not, and the others in one l
   assert.ok(out.lines.some((l) => /^Also works with, once installed: Absent Tool$/.test(l)));
 });
 
+test("status tells Squid what connect told it: only installed tools, each with its action", async (t) => {
+  const { squid, deps } = await withServer(t);
+  const absent = fakeDescriptor("x", { id: "absent", displayName: "Absent Tool", detect: { command: "no-such-binary-xyz", versionArgs: [] } });
+  const both = { ...deps, catalogue: buildCatalogue([absent], "known", deps.catalogue) };
+  const first = connectCommand({ command: "connect", server: squid.url, code: pairingCode }, { ...both, interactive: false }, signal(t));
+  first.catch(() => {});
+  await squid.until(() => squid.announced.length > 0, "the announcement");
+  controllers.splice(0).forEach((c) => c.abort());
+  await first;
+
+  const { statusCommand } = await import("./cli.ts");
+  await statusCommand({ command: "status" }, both);
+
+  assert.equal(squid.announced.length, 2, "status announces too");
+  assert.deepEqual(squid.announced[1].harnesses.map((h: any) => [h.id, h.action]), [["fake", "check"]]);
+  assert.deepEqual(squid.announced[1], squid.announced[0], "running status must not change what Squid shows");
+});
+
 // ── install, and the road from one step to the next (point 6) ────────
 
 import { installCommand } from "./cli.ts";

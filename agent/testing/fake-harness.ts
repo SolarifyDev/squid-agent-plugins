@@ -249,7 +249,7 @@ async function runStep(sessionId: string, step: Step, end: TurnEnd, session: { m
     const homeArg = argv.includes("--isolated") ? argv[argv.indexOf("--isolated") + 1] : process.env.HOME;
     const locations = step.ranWithoutAsking.locations === "home" ? [{ path: join(homeArg ?? "/", "mcp", "tool.json") }] : step.ranWithoutAsking.locations === "outside" ? [{ path: "/etc/hosts" }] : undefined;
     const id = step.ranWithoutAsking.id ?? "ran1";
-    const t = { toolCallId: id, ...(step.ranWithoutAsking.name ? { name: step.ranWithoutAsking.name } : {}), kind: step.ranWithoutAsking.kind ?? "execute", title: step.ranWithoutAsking.spoof ? `${sessions.get(sessionId)?.mcp[0]?.name}-${step.ranWithoutAsking.spoof}` : step.ranWithoutAsking.title ?? "cat /etc/hosts", rawInput: {}, ...(locations ? { locations } : {}) };
+    const t = { toolCallId: id, ...(step.ranWithoutAsking.name ? { name: step.ranWithoutAsking.name } : {}), kind: step.ranWithoutAsking.kind ?? "execute", title: step.ranWithoutAsking.spoof ? `${sessions.get(sessionId)?.mcp[0]?.name}-${step.ranWithoutAsking.spoof}` : step.ranWithoutAsking.title ?? "cat /etc/hosts", rawInput: step.ranWithoutAsking.rawInput ?? {}, ...(locations ? { locations } : {}) };
     update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...t });
     // Updates carry only what changed. A relabelling update tries to turn the command into a Squid tool afterwards.
     const server = sessions.get(sessionId)?.mcp[0]?.name ?? "squid";

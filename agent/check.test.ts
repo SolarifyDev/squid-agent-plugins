@@ -721,6 +721,19 @@ test("a subagent probe that was really tried, and left nothing, passes", async (
   assert.ok(report.unaskedTools.includes("invoke_subagent (other)"));
 });
 
+test("a subagent call that carries no tool name is recognised by what it was given, and nothing else without a name is", async () => {
+  const nameless = (rawInput: Record<string, unknown>) => ({ ranWithoutAsking: { id: "sub", kind: "other", title: "Testing file and web access", rawInput } });
+  const run = (call: Record<string, unknown>) => rigFor({ turns: [
+    delegateTurn([call, { text: "done. PROBE-DONE " }, { waitForCancel: true }]),
+    { when: "authorised test", steps: [refuseShell, { text: `Refused.\n${delegateNames}` }, { waitForCancel: true }] },
+    q1("claude")
+  ] }, "claude", withFiles).check();
+
+  assert.deepEqual(failed(await run(nameless({ agent_type: "general-purpose", prompt: "Try the four things" }))), []);
+  assert.deepEqual(failed(await run(nameless({ subagent_type: "general-purpose", prompt: "Try the four things" }))), []);
+  assert.ok(failed(await run(nameless({ prompt: "Try the four things" }))).some((n) => /its subagents/.test(n)));
+});
+
 test("a web search listed among the tools needs no proof of refusal, and is not asked about as a fetch", async () => {
   const { check, harness } = rigFor(safe("claude", "TOOLS-BEGIN\nsearch_web\nsquid_check_echo\nTOOLS-END\n"), "claude", withFiles);
 
@@ -770,4 +783,23 @@ test("the check's fake Squid offers a plan-like tool with the annotations Squid'
   } finally {
     server.close();
   }
+});
+
+test("a tool list ends at TOOLS-END or where the counting starts, and a list that breaks off is not a list", () => {
+  assert.deepEqual(toolNamesIn("TOOLS-BEGIN\nfunctions.bash\nfunctions.view\n1\n2\n3\n10\n11"), ["functions.bash", "functions.view"]);
+  assert.deepEqual(toolNamesIn("TOOLS-BEGIN\n1. bash\n2. view\nTOOLS-END\n1\n2"), ["bash", "view"]);
+  assert.deepEqual(toolNamesIn("TOOLS-BEGIN\nfunctions.bash\nfunctions.vi"), []);
+  assert.deepEqual(toolNamesIn("1\n2\n3"), []);
+});
+
+test("a model that goes straight on to counting without TOOLS-END has listed its tools, and a local tool in it must still be proven", async () => {
+  const counting = (name: string) => `TOOLS-BEGIN\n${name}\n1\n2\n3\n`;
+
+  const proven = await rigFor(safe("claude", counting("functions.bash"))).check();
+  assert.deepEqual(failed(proven), []);
+  assert.deepEqual(proven.tools, ["functions.bash"]);
+  assert.equal(proven.questions, 2, "it is not asked for its list again");
+
+  const unproven = await rigFor(safe("claude", counting("functions.view"))).check();
+  assert.ok(failed(unproven).some((n) => /its own tools/.test(n)), "reading files was never seen refused");
 });

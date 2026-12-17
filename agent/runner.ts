@@ -63,6 +63,11 @@ export function watchForSleep(options: { now: () => number; intervalMs: number; 
 
 // ── The runner ───────────────────────────────────────────────────────
 
+// What Squid is told about the tools: only those found on this computer. `connect` and `status` must say the same, since the last one to speak is what Squid shows.
+export function harnessesToReport(found: Detected[]): Harness[] {
+  return found.filter((one) => one.executable !== null).map(toHarness);
+}
+
 function toHarness(found: Detected): Harness {
   return { id: found.id, displayName: found.displayName, version: found.version, ready: found.ready, problem: found.problem, action: found.ready ? null : (found.action ?? (found.needsSignIn ? "sign-in" : null)) };
 }
@@ -187,7 +192,7 @@ export class Runner {
   }
 
   private body() {
-    return { ...this.deps.identity, harnesses: this.reported().filter((found) => found.executable !== null).map(toHarness) };
+    return { ...this.deps.identity, harnesses: harnessesToReport(this.reported()) };
   }
 
   private async announce(stop: AbortSignal): Promise<Me | undefined> {

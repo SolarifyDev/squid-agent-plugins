@@ -11,7 +11,7 @@ import { CheckStore, mayRecheckAutomatically } from "./checks.ts";
 import { runSafetyCheck } from "./check.ts";
 import { buildCatalogue, detectHarness, signInSpec, type Action, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
 import { TokenChannel } from "./channel.ts";
-import { Runner } from "./runner.ts";
+import { harnessesToReport, Runner } from "./runner.ts";
 import { HarnessSessions } from "./session.ts";
 import { SessionStore } from "./store.ts";
 import { probeHarness, notSignedInProblem } from "./probe.ts";
@@ -463,7 +463,7 @@ async function askServer(deps: CliDeps, config: Config, found: Awaited<ReturnTyp
 
   try {
     const api = new SquidApi({ server: config.server, token: stored.token, version: deps.version });
-    const me = await api.announce({ name: config.name, platform: deps.platform, version: deps.version, harnesses: found.map((f) => ({ id: f.id, displayName: f.displayName, version: f.version, ready: f.ready, problem: f.problem })) });
+    const me = await api.announce({ name: config.name, platform: deps.platform, version: deps.version, harnesses: harnessesToReport(found) });
 
     deps.out.say(`Signed in as: ${me.owner}`);
     deps.out.say(`Token kept in: ${stored.where === "keychain" ? "the system keychain" : "a private file"}`);

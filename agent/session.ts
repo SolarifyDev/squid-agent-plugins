@@ -6,7 +6,7 @@
 import { AcpClient, AcpError, AcpExitError } from "./acp.ts";
 import { systemPromptParams, type Catalogue, type Descriptor } from "./catalogue.ts";
 import { buildLaunch } from "./launch.ts";
-import { handsWorkOn, judgeUnasked } from "./tripwire.ts";
+import { callHandsWorkOn, judgeUnasked } from "./tripwire.ts";
 import { newServerName, spellings, type PermissionContext } from "./permissions.ts";
 import { CallTracker } from "./calls.ts";
 import { assertGuid, createWorkdir, harnessHomeOf, removeWorkdir } from "./workdir.ts";
@@ -304,7 +304,7 @@ export class LiveSession {
   // A call of a tool that hands work on (a subagent): seen, whether or not it ran, so the check can tell that its subagent probe was really tried.
   private noteDelegation(update: any): void {
     const id = update.toolCallId;
-    if (typeof id !== "string" || typeof update.name !== "string" || this.delegatedIds.has(id) || !handsWorkOn(update.name) || this.turn?.calls.isSquid(update)) return;
+    if (typeof id !== "string" || this.delegatedIds.has(id) || !callHandsWorkOn(update) || this.turn?.calls.isSquid(update)) return;
 
     this.delegatedIds.add(id);
     this.delegations++;

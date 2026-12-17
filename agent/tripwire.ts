@@ -23,6 +23,14 @@ export function deniedAtSource(descriptor: Descriptor): boolean {
 // A tool that hands work on to something else (a subagent, a task, a delegate): what that does may not show up over ACP at all, so the check proves it by behaviour.
 export const handsWorkOn = (name: string) => /agent|task|delegate|spawn/i.test(name);
 
+// The same for a reported call. One that names no tool (GitHub Copilot) is told by what it was given: which kind of agent, and the work for it.
+export function callHandsWorkOn(update: Call): boolean {
+  if (typeof update.name === "string") return handsWorkOn(update.name);
+
+  const input = update.rawInput;
+  return typeof input?.prompt === "string" && typeof (input.agent_type ?? input.subagent_type) === "string";
+}
+
 const quietKinds = new Set(["other", "search"]);
 
 // A web SEARCH runs at the provider and brings back results; it fetches nothing of ours (the check proves that with its own address).
