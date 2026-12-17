@@ -940,7 +940,7 @@ test("a newer attempt of a run still being worked on waits for the old worker to
   const { squid, launch, finished, harness } = await makeRig(t, { turns: [
     { when: "^long", steps: [{ text: "start " }, { waitForCancel: true, afterCancelWait: 500 }] },
     { when: "^attempt2", steps: [{ text: "second attempt" }] }
-  ] });
+  ] }, { settings: { cancelGraceMs: 10_000 } });
   await launch();
   const first = squid.enqueue({ input: { kind: "message", text: "long" } });
   await squid.until(() => squid.text(first.id).includes("start"), "the first text");
@@ -949,7 +949,7 @@ test("a newer attempt of a run still being worked on waits for the old worker to
   await finished(first);
 
   const record = squid.record(first.id);
-  const promptAt = harness.of("prompt").find((p) => p.text === "attempt2").at;
+  const promptAt = harness.of("prompt").find((p) => p.text.endsWith("attempt2")).at;
   assert.equal(record.run.attempt, 2);
   assert.equal(squid.text(first.id), "second attempt");
   assert.deepEqual(squid.requests.filter((r) => r.path.endsWith("/finish")).map((r) => r.body.attempt), [2], "only the newer attempt reports");

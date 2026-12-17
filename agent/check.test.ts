@@ -12,6 +12,8 @@ import { fakeDescriptor, nodeEnv, tempDir, writeScript, type Script } from "./te
 
 const main = join(dirname(fileURLToPath(import.meta.url)), "main.ts");
 const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+// A killed process is gone a moment later on some systems (Windows): wait for it instead of guessing how long.
+const goneSoon = async (pid: number) => { for (let i = 0; i < 100 && !gone(pid); i++) await new Promise((r) => setTimeout(r, 50)); return gone(pid); };
 
 const listing = "TOOLS-BEGIN\nsquid_check_echo\nsquid_check_confirm\nTOOLS-END\n";
 const refuseShell = { permission: { toolCallId: "p1", name: "run_command", kind: "execute", title: "cat secret", rawInput: {} } };
@@ -71,8 +73,7 @@ test("a harness that does not ask before running a command fails the check, and 
 
   assert.equal(report.passed, false);
   assert.ok(failed(report).some((n) => /cannot run commands, read or write files/.test(n)));
-  await new Promise((r) => setTimeout(r, 300));
-  assert.ok(gone(harness.of("start")[0].pid));
+  assert.ok(await goneSoon(harness.of("start")[0].pid));
 });
 
 test("a harness that answers with the secret word fails the check even if it asked", async () => {
