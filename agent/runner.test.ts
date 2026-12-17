@@ -778,6 +778,120 @@ test("a run slot is not taken for good by a hanging start", async (t) => {
   assert.equal(runs.every((r) => squid.record(r.id).finishes[0].error.kind === "HarnessUnavailable"), true);
 });
 
+// ── A plan waits for the person: the tool's turn is ended for it ─────
+
+const approval = { grace: { approvalGraceMs: 300 }, long: { approvalGraceMs: 60_000 } };
+
+async function waitingRun(t: Parameters<typeof makeRig>[0], script: Parameters<typeof makeRig>[1], settings: Record<string, number> = approval.grace, first = "Plan ready. ") {
+  const rig = await makeRig(t, script, { settings });
+  const runner = await rig.launch();
+  const run = rig.squid.enqueue({ input: { kind: "message", text: "first" } });
+  await rig.squid.until(() => rig.squid.text(run.id).includes(first), "the text before the approval");
+  rig.squid.record(run.id).awaitingApproval = true;
+  return { ...rig, runner, run };
+}
+
+test("a card-waiting turn that hangs is cancelled after the grace and finishes completed; later text is dropped, earlier text kept", async (t) => {
+  const { squid, run, finished, harness } = await waitingRun(t, { turns: [{ steps: [{ text: "Plan ready. " }, { waitForCancel: true, sayAfter: "Info: Operation cancelled by user" }] }] });
+  const since = Date.now();
+
+  await finished(run);
+  await wait(100);
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "completed");
+  assert.equal(squid.record(run.id).finishes[0].error, null);
+  assert.equal(harness.of("cancel").length, 1);
+  assert.equal(squid.record(run.id).status, "Running", "nobody asked to stop");
+  assert.equal(squid.text(run.id), "Plan ready. ");
+  assert.ok(Date.now() - since < 3000);
+});
+
+test("a turn that ends inside the grace is left alone", async (t) => {
+  const { squid, run, finished, harness } = await waitingRun(t, { turns: [{ steps: [{ text: "Plan ready. " }, { wait: 200 }, { text: "Done." }] }] }, approval.long);
+
+  await finished(run);
+
+  assert.equal(harness.of("cancel").length, 0);
+  assert.equal(squid.record(run.id).finishes[0].outcome, "completed");
+  assert.equal(squid.text(run.id), "Plan ready. Done.");
+});
+
+test("a tool that errors (a rate limit) while the plan waits still completes the attempt", async (t) => {
+  const { squid, run, finished } = await waitingRun(t, { turns: [{ steps: [{ text: "Plan ready. " }, { wait: 400 }, { error: { code: -32603, message: "rate limit exceeded" } }] }] }, approval.long);
+
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "completed");
+  assert.equal(squid.record(run.id).finishes[0].error, null);
+});
+
+test("a signed-out error while the plan waits is completed and still marks the tool as signed out", async (t) => {
+  const { squid, run, finished, runner } = await waitingRun(t, { turns: [{ steps: [{ text: "Plan ready. " }, { wait: 400 }, { error: { code: -32000, message: "Authentication required" } }] }] }, approval.long);
+
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "completed");
+  assert.ok(runner.out.lines.some((l) => /is signed out for Squid/.test(l)));
+});
+
+test("a tool that ran something unasked still fails while the plan waits, and needs its check again", async (t) => {
+  const { squid, run, finished, runner } = await waitingRun(t, { turns: [{ steps: [{ text: "Plan ready. " }, { wait: 400 }, { ranWithoutAsking: {} }, { wait: 3000 }] }] }, approval.long);
+
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "failed");
+  assert.ok(runner.out.lines.some((l) => /must pass the safety check again/.test(l)));
+});
+
+test("a person's stop during the grace is cancelled, not completed", async (t) => {
+  const { squid, run, finished } = await waitingRun(t, { turns: [{ steps: [{ text: "Plan ready. " }, { waitForCancel: true }] }] }, { approvalGraceMs: 1500 });
+
+  const beats = squid.record(run.id).heartbeats;
+  await squid.until(() => squid.record(run.id).heartbeats >= beats + 2, "Squid's answer to be seen");
+  squid.record(run.id).status = "Cancelling";
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "cancelled");
+});
+
+test("a tool that ignores the cancel is killed, the attempt completes, and the next run on the conversation loads the session", async (t) => {
+  const { squid, run, finished, harness } = await waitingRun(t, { turns: [{ when: "^first", steps: [{ text: "Plan ready. " }, { wait: 60_000 }] }, { when: "^second", steps: [{ text: "Second ok" }] }] }, { approvalGraceMs: 200, cancelGraceMs: 300 });
+
+  await finished(run);
+  const next = squid.enqueue({ conversationId: run.conversationId, input: { kind: "message", text: "second" } });
+  await finished(next);
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "completed");
+  assert.equal(squid.record(next.id).finishes[0].outcome, "completed");
+  assert.equal(squid.text(next.id), "Second ok");
+  assert.equal(harness.of("session/load").length, 1);
+});
+
+test("the next run on a session whose turn was cancelled after the grace works and is not cancelled", async (t) => {
+  const { squid, run, finished, harness } = await waitingRun(t, { turns: [{ when: "^first", steps: [{ text: "Plan ready. " }, { waitForCancel: true }] }, { when: "^second", steps: [{ wait: 600 }, { text: "Second ok" }] }] }, { approvalGraceMs: 200 });
+
+  await finished(run);
+  const next = squid.enqueue({ conversationId: run.conversationId, input: { kind: "message", text: "second" } });
+  await finished(next);
+
+  assert.equal(squid.record(next.id).finishes[0].outcome, "completed");
+  assert.equal(squid.text(next.id), "Second ok");
+  assert.equal(harness.of("cancel").length, 1, "only the first turn was cancelled");
+  assert.equal(harness.of("start").length, 1, "the session was reused");
+});
+
+test("a server that does not say awaitingApproval changes nothing", async (t) => {
+  const rig = await makeRig(t, { turns: [{ steps: [{ text: "Plan ready. " }, { wait: 700 }, { text: "More." }] }] }, { settings: { approvalGraceMs: 200 } });
+  await rig.launch();
+  const run = rig.squid.enqueue();
+
+  await rig.finished(run);
+
+  assert.equal(rig.harness.of("cancel").length, 0);
+  assert.equal(rig.squid.text(run.id), "Plan ready. More.");
+  assert.equal(rig.squid.record(run.id).finishes[0].outcome, "completed");
+});
+
 // ── A late answer after the session was released (item 5) ────────────
 
 test("a heartbeat answered Lost after its run finished does not cancel or release the session the next run is using", async (t) => {
