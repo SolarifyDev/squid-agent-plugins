@@ -1918,8 +1918,16 @@ function createWorkdir(dataDir        , conversationId        )         {
   return path;
 }
 
+// Tidying up after a session that is over: on Windows a process that is still ending keeps its folder busy, and that must not fail the check or the conversation's
+// next question. What stays behind is swept at the next start, and createWorkdir never hands out a folder with old contents.
 function removeWorkdir(dataDir        , conversationId        )       {
-  removeIfPresent(workdirPath(dataDir, conversationId));
+  const path = workdirPath(dataDir, conversationId);
+
+  try {
+    removeIfPresent(path);
+  } catch {
+    // Left for the sweep.
+  }
 }
 
 function sweepWorkdirs(dataDir        )       {
