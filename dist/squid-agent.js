@@ -3810,6 +3810,7 @@ class RunWorker {
           muted = false;
           turnEnded = false;
           beating = false;
+          inflight                           ;
           tooLong = false;
           revoked = false;
                    onHalt = () => this.requestCancel("this computer is stopping");
@@ -3888,6 +3889,7 @@ class RunWorker {
     const result = await opened.live.runTurn(buildPrompt(run, plan.descriptor, opened.how), (text) => { if (!this.muted) this.batcher.push(text); }, () => this.batcher.settle(deps.settings.toolFlushMs)).then((turn) => ({ turn }), (error) => ({ error }));
     this.turnEnded = true;
     clearTimeout(this.approvalTimer);
+    await this.askIfFailedAfterApply(result);
     await this.drain();
 
     if (this.status === "Lost") return undefined;
@@ -3898,8 +3900,8 @@ class RunWorker {
     if (this.tooLong) return { outcome: "failed", error: { kind: "HarnessFailed", message: "The answer is longer than Squid accepts" }, usage: null };
     if (this.status === "Cancelling") return { outcome: "cancelled", error: null, usage: result.turn?.usage ?? null };
     if (result.error instanceof TripwireError) return { outcome: "failed", error: this.tripwireFailure(result.error), usage: null };
-    if (!this.approvalSeen && result.error instanceof StoppedByItselfError) return { outcome: "failed", error: { kind: "HarnessFailed", message: `${this.plan?.descriptor.displayName ?? "The tool"} stopped by itself (only \"Operation cancelled by user\"), so there is no answer. Try again; if it keeps happening, update the tool.`.slice(0, 190) }, usage: null };
     if (this.approvalSeen) return this.waitingForApproval(result, live);
+    if (result.error instanceof StoppedByItselfError) return { outcome: "failed", error: { kind: "HarnessFailed", message: `${this.plan?.descriptor.displayName ?? "The tool"} stopped by itself (only \"Operation cancelled by user\"), so there is no answer. Try again; if it keeps happening, update the tool.`.slice(0, 190) }, usage: null };
     if (result.error) return { outcome: "failed", error: this.withHint(classifyFailure(result.error, live.stderrTail)), usage: null };
 
     const turn = result.turn              ;
@@ -4010,6 +4012,15 @@ class RunWorker {
     else if (state?.status === "Running" && state.awaitingApproval === true) this.startApprovalGrace();
   }
 
+  // A tool that fails within one heartbeat of the apply (rate limited at once) ends before Squid's flag was seen: ask once, with an answer requested after the turn ended.
+          async askIfFailedAfterApply(result                                        )                {
+    if (!result.error || result.error instanceof TripwireError || this.approvalSeen || this.status !== "Running") return;
+
+    await this.inflight;
+    void this.beat();
+    await this.inflight;
+  }
+
           startApprovalGrace()       {
     if (this.approvalSeen) return;
 
@@ -4033,10 +4044,14 @@ class RunWorker {
     this.heartbeatTimer.unref?.();
   }
 
-          async beat()                {
-    if (this.beating || this.status === "Lost") return;
+          beat()                {
+    if (this.beating || this.status === "Lost") return Promise.resolve();
 
     this.beating = true;
+    return (this.inflight = this.sendBeat());
+  }
+
+          async sendBeat()                {
     try {
       this.observe(await this.deps.api.heartbeat(this.run.id, this.run.attempt, this.signal));
       this.deps.link.ok();

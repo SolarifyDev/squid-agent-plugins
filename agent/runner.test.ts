@@ -825,6 +825,26 @@ test("a tool that errors (a rate limit) while the plan waits still completes the
   assert.equal(squid.record(run.id).finishes[0].error, null);
 });
 
+const quickError = { turns: [{ steps: [{ text: "Plan ready. " }, { wait: 300 }, { error: { code: -32603, message: "rate limit exceeded" } }] }] };
+
+test("a tool that fails before any heartbeat saw the waiting plan: Squid is asked once and the attempt completes", async (t) => {
+  const { squid, run, finished } = await waitingRun(t, quickError, { ...approval.long, heartbeatMs: 1_000_000 });
+
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "completed");
+  assert.equal(squid.record(run.id).heartbeats, 1, "exactly one heartbeat, asked after the turn ended");
+});
+
+test("the same quick failure with no plan waiting is still failed", async (t) => {
+  const { squid, run, finished } = await waitingRun(t, quickError, { ...approval.long, heartbeatMs: 1_000_000 });
+  squid.record(run.id).awaitingApproval = false;
+
+  await finished(run);
+
+  assert.equal(squid.record(run.id).finishes[0].outcome, "failed");
+});
+
 test("a signed-out error while the plan waits is completed and still marks the tool as signed out", async (t) => {
   const { squid, run, finished, runner } = await waitingRun(t, { turns: [{ steps: [{ text: "Plan ready. " }, { wait: 400 }, { error: { code: -32000, message: "Authentication required" } }] }] }, approval.long);
 
