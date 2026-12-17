@@ -26,7 +26,7 @@ Never change a channel's rules or a feed unasked.
 
 ## Deploy
 
-1. `squid_plan_deploy` with `releaseId` and `environmentId` (from `squid_list_environments`).
+1. `squid_plan_deploy` with `releaseId` (from the release you just created, or `squid_list_releases` with `projectId` and `version`; never a guess), `environmentId` (from `squid_list_environments`) and, when the user named a version, `releaseVersion`. `ReleaseVersionMismatch` means the id is another version: use the release the message names, never deploy another version in its place.
 2. If the release prompts for values, the preview lists `promptedVariables` (`name`, `label`, `description`, `isRequired`, `isSensitive`, `isProvided`, `isMissing`), and a missing required one is a `PromptedVariableMissing` blocker.
    - Ask the user for each missing value by its `label`, then preview again with `formValues` (`{"<name>": "<value>"}`).
    - A sensitive one goes in `sensitiveFormValues` as `{"<name>": {"$secret": "new", "label": "<its label>"}}`, never in `formValues` and never typed into the chat. Follow `secretsNeeded` (SKILL.md section 6).
