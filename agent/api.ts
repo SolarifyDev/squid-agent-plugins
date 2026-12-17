@@ -5,7 +5,7 @@
 export type Harness = { id: string; displayName: string; version: string | null; ready: boolean; problem: string | null; action?: "sign-in" | "check" | "install-adapter" | null };
 export type Announce = { name: string; platform: string; version: string; harnesses: Harness[] };
 export type Me = { id: string; owner: string; protocol: number; minProtocol: number };
-export type RunState = { status: "Running" | "Cancelling" | "Lost" };
+export type RunState = { status: "Running" | "Cancelling" | "Lost"; awaitingApproval?: boolean };
 export type FinishBody = { attempt: number; outcome: "completed" | "cancelled" | "failed"; error: { kind: string; message: string } | null; usage: { inputTokens: number; outputTokens: number } | null; harnessVersion: string | null; model: string | null };
 export type RunInput = { kind: "message" | "approval"; text: string };
 export type WorkRun = {
