@@ -1899,7 +1899,7 @@ function workdirPath(dataDir        , conversationId        )         {
   return join(workRoot(dataDir), assertGuid("conversationId", conversationId));
 }
 
-function removeIfPresent(path        )       {
+function removeIfPresent(path        , maxRetries = 10)       {
   try {
     lstatSync(path);
   } catch {
@@ -1907,7 +1907,7 @@ function removeIfPresent(path        )       {
   }
 
   // rmSync never follows a symlink it is asked to remove; it removes the link itself.
-  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  rmSync(path, { recursive: true, force: true, maxRetries, retryDelay: 100 });
 }
 
 function createWorkdir(dataDir        , conversationId        )         {
@@ -1918,8 +1918,16 @@ function createWorkdir(dataDir        , conversationId        )         {
   return path;
 }
 
+// Tidying up after a session that is over: on Windows a process that is still ending keeps its folder busy, and that must not fail the check or the conversation's
+// next question. What stays behind is swept at the next start, and createWorkdir never hands out a folder with old contents.
 function removeWorkdir(dataDir        , conversationId        )       {
-  removeIfPresent(workdirPath(dataDir, conversationId));
+  const path = workdirPath(dataDir, conversationId);
+
+  try {
+    removeIfPresent(path, 3);
+  } catch {
+    // Left for the sweep.
+  }
 }
 
 function sweepWorkdirs(dataDir        )       {
@@ -3106,7 +3114,8 @@ async function startCheckServer()                       {
 
 // ── Which processes the harness started ──────────────────────────────
 
-                                                           
+// `started` is known on Windows only, where it is needed (see descendantsOf).
+                                                                             
 
 function run(command        , args          )                  {
   return new Promise((resolve) => {
@@ -3120,10 +3129,10 @@ function run(command        , args          )                  {
 
 async function listProcesses()                  {
   if (process.platform === "win32") {
-    const json = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress"]);
+    const json = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,@{n='Started';e={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Json -Compress"]);
     try {
       const rows = JSON.parse(json);
-      return (Array.isArray(rows) ? rows : [rows]).map((r      ) => ({ pid: r.ProcessId, ppid: r.ParentProcessId, command: String(r.CommandLine ?? "") }));
+      return (Array.isArray(rows) ? rows : [rows]).map((r      ) => ({ pid: r.ProcessId, ppid: r.ParentProcessId, command: String(r.CommandLine ?? ""), started: r.Started ?? undefined }));
     } catch {
       return [];
     }
@@ -3136,9 +3145,12 @@ async function listProcesses()                  {
   });
 }
 
+// Windows keeps the parent's number of a process whose parent is long gone, and gives that number out again: such a process is older than its "parent" and not its child.
 function descendantsOf(pid        , all        )         {
   const found         = [];
-  const walk = (parent        ) => all.filter((p) => p.ppid === parent).forEach((p) => (found.push(p), walk(p.pid)));
+  const startOf = new Map(all.map((p) => [p.pid, p.started]));
+  const isChild = (p      , parent        ) => p.ppid === parent && !((p.started ?? Infinity) < (startOf.get(parent) ?? -Infinity));
+  const walk = (parent        ) => all.filter((p) => isChild(p, parent)).forEach((p) => (found.push(p), walk(p.pid)));
   walk(pid);
   return found;
 }

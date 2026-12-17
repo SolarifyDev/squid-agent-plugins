@@ -1,7 +1,9 @@
 // Rule 6: every conversation gets a fresh, empty, private folder under the runner's own data directory, and an id never becomes a path by accident.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, statSync, existsSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, mkdtempSync, readdirSync, statSync, existsSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertGuid, createWorkdir, removeWorkdir, sweepWorkdirs, workdirPath } from "./workdir.ts";
@@ -35,6 +37,24 @@ test("removeWorkdir deletes the folder and tolerates one that is already gone", 
   removeWorkdir(data, id);
 
   assert.equal(existsSync(dir), false);
+});
+
+test("a folder that a process still uses does not make removeWorkdir fail, and is swept later", async (t) => {
+  const data = home();
+  const dir = createWorkdir(data, id);
+  const holder = spawn(process.execPath, ["-e", "process.stdout.write('up'); setInterval(() => {}, 1000)"], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => (posix && chmodSync(join(data, "work"), 0o700), holder.kill("SIGKILL")));
+  await once(holder.stdout, "data");
+  // Elsewhere a folder in use can be removed, so there it is made impossible in another way.
+  if (posix) chmodSync(join(data, "work"), 0o500);
+
+  assert.doesNotThrow(() => removeWorkdir(data, id));
+
+  if (posix) chmodSync(join(data, "work"), 0o700);
+  holder.kill("SIGKILL");
+  await once(holder, "exit");
+  sweepWorkdirs(data);
+  assert.deepEqual(readdirSync(join(data, "work")), []);
 });
 
 test("sweepWorkdirs removes everything a crashed runner left behind", () => {
