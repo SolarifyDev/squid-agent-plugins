@@ -18,7 +18,24 @@
     "package": "@agentclientprotocol/claude-agent-acp",
     "version": "0.118.0",
     "integrity": "sha512-DCwsLkDU8hkl3uBw1rBtUOht0P1VcySlaC7+quGwYFQF4lwFmraqqLorVMXr917uX2myGLfiBcH2xK9iKf1WrA==",
-    "bin": "dist/index.js"
+    "bin": "dist/index.js",
+    "tool": {
+      "run": "direct",
+      "paths": {
+        "darwin-arm64": "node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
+        "darwin-x64": "node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64/claude",
+        "linux-arm64": "node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64/claude",
+        "linux-x64": "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude",
+        "linux-arm64-musl": "node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64-musl/claude",
+        "linux-x64-musl": "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64-musl/claude",
+        "win32-arm64": "node_modules/@anthropic-ai/claude-agent-sdk-win32-arm64/claude.exe",
+        "win32-x64": "node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe"
+      },
+      "version": {
+        "file": "node_modules/@anthropic-ai/claude-agent-sdk/package.json",
+        "field": "claudeCodeVersion"
+      }
+    }
   },
   "isolation": {
     "privateHome": true,
@@ -54,7 +71,10 @@
   },
   "mcp": "stdio",
   "checked": {
-    "status": "docs"
+    "status": "docs",
+    "docs": "The adapter (@agentclientprotocol/claude-agent-acp 0.118.0) runs the person's own Claude Code through CLAUDE_CODE_EXECUTABLE; its README says that one must be 2.1.327 or newer (the adapter sends a session's MCP servers and settings over stdin), which is `versions`. When CLAUDE_CODE_EXECUTABLE is unset it runs the Claude Code that comes with it (dist/claude-cli.js: the native binary of the platform package of @anthropic-ai/claude-agent-sdk, glibc or musl on Linux), so a person with an older Claude Code is answered through that one, with a note and `claude update` (listed in `claude --help`). `adapter.tool.paths` are those packages' binaries, run directly; the version is the SDK's own `claudeCodeVersion` field (2.1.347), a static statement, so nothing is run to read it. Not run live."
   },
-  "registryId": "claude-acp"
+  "registryId": "claude-acp",
+  "versions": ">=2.1.327",
+  "upgrade": "claude update"
 }

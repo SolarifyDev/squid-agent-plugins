@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { UsageError, writePrivateFile } from "../bridge/forwarding.ts";
 import { SquidApi, ApiError, RunnerRevokedError, CertificateError, assertSafeTls, isLocalHost, parseServer, type Server } from "./api.ts";
-import { adapterEntry, adapterDir, installAdapter } from "./adapters.ts";
+import { adapterEntry, adapterDir, adapterToolPath, bundledRun, detectTool, installAdapter, ownToolVersion } from "./adapters.ts";
+import { startedBadlyNote } from "./toolchoice.ts";
 import { CheckStore, mayRecheckAutomatically } from "./checks.ts";
 import { runSafetyCheck } from "./check.ts";
 import { buildCatalogue, detectHarness, signInSpec, type Action, type Catalogue, type Descriptor, type Detected } from "./catalogue.ts";
@@ -45,6 +46,8 @@ export type CliDeps = {
   checkCancelAfterMs?: number;
   exec?: Exec;
   npm?: string;
+  // The lock file of each adapter (by harness id), embedded at generate time: what `npm ci` installs.
+  adapterLocks?: Record<string, string>;
 };
 type Config = { server: string; runnerId: string; name: string };
 
@@ -241,7 +244,7 @@ async function work(deps: CliDeps, server: Server, token: string, name: string, 
 
   const api = new SquidApi({ server: server.base, token, version: deps.version });
   const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, transportFor: (descriptor) => new CheckStore(deps.dataDir).get(descriptor.id)?.transport ?? descriptor.mcp, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`), onUnasked: (_id, name, kind) => noteUnasked(deps, name, kind) });
-  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action, mayAsk) => offerAction(mayAsk ? deps : { ...deps, interactive: false }, descriptor, action), invalidateCheck: (descriptor) => new CheckStore(deps.dataDir).invalidate(descriptor.id), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
+  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, detect: (descriptor) => detectTool(deps.dataDir, descriptor, deps.env), settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action, mayAsk) => offerAction(mayAsk ? deps : { ...deps, interactive: false }, descriptor, action), invalidateCheck: (descriptor) => new CheckStore(deps.dataDir).invalidate(descriptor.id), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
 
   try {
     return (await runner.run(signal)) === "revoked" ? 1 : 0;
@@ -286,12 +289,15 @@ function pickHarness(deps: CliDeps, id: string | undefined): Descriptor {
 
 // Runs the harness's own sign-in command with this terminal attached and the same short environment; the person finishes it in their browser.
 // The runner never sees what they enter and reads no credential file; afterwards it only looks whether the harness is ready.
-async function runSignIn(deps: CliDeps, descriptor: Descriptor): Promise<boolean> {
+async function runSignIn(deps: CliDeps, descriptor: Descriptor, showNote = false, chosen?: Detected): Promise<boolean> {
   const { out } = deps;
-  const installed = await detectHarness(descriptor, deps.env);
+  const installed = chosen ?? await detectTool(deps.dataDir, descriptor, deps.env);
   if (!installed.ready || !installed.executable) return out.say(`${descriptor.displayName} cannot be signed in: ${installed.problem}`), false;
 
-  const spec = signInSpec(descriptor, installed.executable, harnessHomeOf(deps.dataDir, descriptor.id));
+  if (installed.tool?.pending) return out.say(`${installed.tool.note} It signs in with that one, and the adapter is not installed yet. Run: ${runCommand} install ${descriptor.id}`), false;
+  if (showNote && installed.tool?.note) out.say(installed.tool.note);
+
+  const spec = signInSpec(descriptor, installed.executable, harnessHomeOf(deps.dataDir, descriptor.id), bundledRun(deps.dataDir, descriptor, installed.executable));
   if (!spec) return out.say(`${descriptor.displayName} has no sign-in command here; sign in with the tool itself.`), false;
 
   out.say(`This is ${descriptor.displayName}'s own sign-in, kept apart from your normal settings (none of your own MCP servers, plugins or always-allow rules apply in Squid conversations); it is needed once.`);
@@ -310,14 +316,14 @@ async function runSignIn(deps: CliDeps, descriptor: Descriptor): Promise<boolean
 
 export async function signInCommand(args: Parsed, deps: CliDeps): Promise<number> {
   mkdirSync(deps.dataDir, { recursive: true, mode: 0o700 });
-  return (await runSignIn(deps, pickHarness(deps, args.harness))) ? 0 : 1;
+  return (await runSignIn(deps, pickHarness(deps, args.harness), true)) ? 0 : 1;
 }
 
 // At the start of `connect`: at a terminal the person is asked; otherwise they are told the command and the runner carries on.
 async function offerAction(deps: CliDeps, descriptor: Descriptor, action: Action): Promise<void> {
   if (action === "sign-in") return offerSignIn(deps, descriptor);
 
-  const installed = await detectHarness(descriptor, deps.env);
+  const installed = await detectTool(deps.dataDir, descriptor, deps.env, { fresh: true });
   if (action === "check" && installed.ready && mayRecheckAutomatically(new CheckStore(deps.dataDir), descriptor, installed)) {
     deps.out.say(`${descriptor.displayName} has a new patch version; running its safety check again, as you agreed.`);
     await runCheckFlow(deps, descriptor, installed, true);
@@ -351,27 +357,52 @@ async function ensureAdapter(deps: CliDeps, descriptor: Descriptor, consented: b
   const adapter = descriptor.adapter;
   if (!adapter || adapterEntry(deps.dataDir, descriptor)) return true;
 
-  const what = `${descriptor.displayName} needs the ACP adapter ${adapter.package} ${adapter.version}. It is downloaded from npm into ${adapterDir(deps.dataDir, descriptor)} with install scripts switched off and its integrity checked, and it drives the ${descriptor.displayName} you already have.`;
+  const name = descriptor.displayName;
+  const tail = adapter.tool ? `It also brings a ${name} it is built for (a download of several hundred MB, kept apart from yours). Yours is used when its version is supported; the one that comes with the adapter only when it is not, and you are told.` : `It drives the ${name} you already have.`;
+  const what = `${name} needs the ACP adapter ${adapter.package} ${adapter.version}. It is downloaded from npm with everything it depends on into ${adapterDir(deps.dataDir, descriptor)}, with install scripts switched off and every package's integrity checked against a lock file. ${tail}`;
   if (!consented) {
     if (!deps.interactive || !deps.ask) return deps.out.say(`${what} Run again with --yes to allow that.`), false;
     if (!/^(|y.*)$/i.test((await deps.ask(`${what} Install it? [Y/n] `)).trim())) return deps.out.say("Not installed."), false;
   } else deps.out.say(what);
 
-  const result = await installAdapter({ dataDir: deps.dataDir, descriptor, exec: deps.exec, npm: deps.npm });
+  const result = await installAdapter({ dataDir: deps.dataDir, descriptor, lock: deps.adapterLocks?.[descriptor.id], exec: deps.exec, npm: deps.npm });
   deps.out.say(result.ok ? `Installed ${adapter.package} ${adapter.version}.` : `Could not install the adapter: ${result.message}`);
   return result.ok;
 }
 
+// The person's own tool, as the bundled one: undefined when the tool is already the bundled one or the adapter brings none (or it is not there).
+function bundledInstead(deps: CliDeps, descriptor: Descriptor, installed: Detected): Detected | undefined {
+  const path = adapterToolPath(deps.dataDir, descriptor);
+  if (installed.tool?.kind === "bundled" || !path) return undefined;
+
+  const version = ownToolVersion(deps.dataDir, descriptor) ?? null;
+  const input = { name: descriptor.displayName, versions: descriptor.versions, upgrade: descriptor.upgrade, ownVersion: installed.version, bundled: { version: version ?? undefined } };
+  return { ...installed, executable: path, version, tool: { kind: "bundled", note: startedBadlyNote(input) } };
+}
+
 // Runs the check (the person has agreed: by answering, or with --yes) and remembers the result.
-async function runCheckFlow(deps: CliDeps, descriptor: Descriptor, installed: Detected, agreed: boolean): Promise<boolean> {
+async function runCheckFlow(deps: CliDeps, descriptor: Descriptor, found: Detected, agreed: boolean): Promise<boolean> {
   if (!(await ensureAdapter(deps, descriptor, agreed))) return false;
 
+  let installed = found.tool?.pending ? await detectTool(deps.dataDir, descriptor, deps.env, { fresh: true }) : found;
   const store = new CheckStore(deps.dataDir);
   const earlier = store.get(descriptor.id)?.unaskedTools;
   deps.out.say(`Safety check of ${descriptor.displayName}: two to seven short questions (the two it needs; more only if it must be tried on one thing at a time), with a fake Squid on this computer. It proves the tool starts isolated, can use Squid's tools, cannot run commands or read files, and stops when asked.`);
   store.attempted(descriptor.id);
 
-  const report = await runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, cancelCeilingMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 8, cancelWaitMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 6, progress: (text) => deps.out.say(`  ${text}`) });
+  const checkWith = (tool: Detected) => runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed: tool, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, cancelCeilingMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 8, cancelWaitMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 6, progress: (text) => deps.out.say(`  ${text}`) });
+  if (installed.tool?.note) deps.out.say(installed.tool.note);
+
+  let report = await checkWith(installed);
+  const bundled = report.passed || !report.startFailed ? undefined : bundledInstead(deps, descriptor, installed);
+
+  // Only when the person's own tool could not even be started or answered (never after a safety step failed): once more with the tool the adapter brings.
+  if (bundled) {
+    deps.out.say(bundled.tool?.note as string);
+    installed = bundled;
+    report = await checkWith(installed);
+  }
+
   if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, unknownTools: report.unknownTools, unaskedTools: report.unaskedTools, localToolsRefused: report.localToolsRefused, localToolsDenied: report.localToolsDenied, questions: report.questions, transport: report.transport });
 
   // Its own quiet tools that ran without asking and were let through, by name: one that was not there at the last check is called out.
@@ -386,12 +417,15 @@ async function runCheckFlow(deps: CliDeps, descriptor: Descriptor, installed: De
 async function setupFlow(args: Parsed, deps: CliDeps): Promise<number> {
   mkdirSync(deps.dataDir, { recursive: true, mode: 0o700 });
   const descriptor = pickHarness(deps, args.harness);
-  const installed = await detectHarness(descriptor, deps.env);
+  let installed = await detectTool(deps.dataDir, descriptor, deps.env, { fresh: true });
   if (!installed.ready || !installed.executable) return deps.out.say(`${descriptor.displayName} cannot be set up: ${installed.problem}`), 1;
 
   if (!descriptor.adapter && args.command === "install") deps.out.say(`${descriptor.displayName} needs no adapter.`);
   if (!(await ensureAdapter(deps, descriptor, args.yes === true))) return 1;
-  if (!(await ensureSignedIn(deps, descriptor, installed))) return 1;
+
+  installed = await detectTool(deps.dataDir, descriptor, deps.env, { fresh: true });
+  const using = await ensureSignedIn(deps, descriptor, installed);
+  if (!using) return 1;
 
   const cost = `${descriptor.displayName}'s own quota is used for about two to seven short questions.`;
   if (args.yes !== true) {
@@ -399,23 +433,31 @@ async function setupFlow(args: Parsed, deps: CliDeps): Promise<number> {
     if (!/^(|y.*)$/i.test((await deps.ask(`${cost} Go ahead? [Y/n] `)).trim())) return deps.out.say("Not checked."), 1;
   }
 
-  return (await runCheckFlow(deps, descriptor, installed, true)) ? 0 : 1;
+  return (await runCheckFlow(deps, descriptor, using, true)) ? 0 : 1;
 }
 
-// Signed in, in the harness's own directory: at a terminal a person who is not is offered the sign-in right here and the road goes on.
-async function ensureSignedIn(deps: CliDeps, descriptor: Descriptor, installed: Detected): Promise<boolean> {
-  const executable = installed.executable as string;
-  const probe = await probeFor(deps)(descriptor, executable);
-  if (probe.ok) return true;
-  if (!probe.signedOut) return deps.out.say(`${descriptor.displayName} could not be started: ${probe.message}`), false;
+// Signed in, in the harness's own directory: at a terminal a person who is not is offered the sign-in right here and the road goes on. Returns the tool that
+// was started: a tool that could not even be started (not a sign-in problem) is tried once more as the one the adapter brings, when there is one.
+async function ensureSignedIn(deps: CliDeps, descriptor: Descriptor, installed: Detected): Promise<Detected | undefined> {
+  let using = installed;
+  let probe = await probeFor(deps)(descriptor, using.executable as string);
+
+  const bundled = probe.ok || probe.signedOut ? undefined : bundledInstead(deps, descriptor, installed);
+  if (bundled) {
+    using = bundled;
+    probe = await probeFor(deps)(descriptor, using.executable as string);
+  }
+
+  if (probe.ok) return using;
+  if (!probe.signedOut) return deps.out.say(`${descriptor.displayName} could not be started: ${probe.message}`), undefined;
 
   const command = `${runCommand} sign-in ${descriptor.id}`;
-  if (!deps.interactive || !deps.ask || !descriptor.signIn) return deps.out.say(`${descriptor.displayName} is not signed in for Squid yet. Run \`${command}\` first, then \`${runCommand} check ${descriptor.id}\`.`), false;
+  if (!deps.interactive || !deps.ask || !descriptor.signIn) return deps.out.say(`${descriptor.displayName} is not signed in for Squid yet. Run \`${command}\` first, then \`${runCommand} check ${descriptor.id}\`.`), undefined;
 
   const answer = (await deps.ask(`${descriptor.displayName} needs to sign in once for Squid. Open its sign-in now? [Y/n] `)).trim();
-  if (!/^(|y.*)$/i.test(answer)) return deps.out.say(`Skipped. Run later: ${command}`), false;
+  if (!/^(|y.*)$/i.test(answer)) return deps.out.say(`Skipped. Run later: ${command}`), undefined;
 
-  return runSignIn(deps, descriptor);
+  return (await runSignIn(deps, descriptor, false, using)) ? using : undefined;
 }
 
 export const checkCommand = setupFlow;
@@ -435,6 +477,7 @@ export async function statusCommand(_args: Parsed, deps: CliDeps): Promise<numbe
   const { installed, notInstalled } = harnessLines(found.filter((f) => f.ready || f.executable !== null || deps.catalogue.get(f.id)?.kind !== "listed"));
   for (const harness of installed) {
     out.say(harness.ready ? `Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}` : `Not ready: ${harness.displayName} (${harness.problem})`);
+    if (harness.tool?.note) out.say(`  ${harness.tool.note}`);
     if (harness.action === "sign-in") out.say(`  To fix: ${runCommand} sign-in ${harness.id}`);
     if (harness.action === "check") out.say(`  To fix: ${runCommand} check ${harness.id}`);
     if (harness.action === "install-adapter") out.say(`  To fix: ${runCommand} install ${harness.id}`);
@@ -445,7 +488,7 @@ export async function statusCommand(_args: Parsed, deps: CliDeps): Promise<numbe
 }
 
 async function detectAndProbe(deps: CliDeps, descriptor: Descriptor): Promise<Awaited<ReturnType<typeof detectHarness>>> {
-  const installed = await detectHarness(descriptor, deps.env);
+  const installed = await detectTool(deps.dataDir, descriptor, deps.env);
   if (!installed.ready || !installed.executable) return installed;
 
   const needed = prerequisiteFor(deps, descriptor);

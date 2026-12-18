@@ -239,6 +239,7 @@ export class Runner {
     const { installed, notInstalled } = harnessLines(found);
     for (const harness of installed.filter((f) => f.ready)) out.say(`Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}`);
     for (const harness of installed.filter((f) => !f.ready)) out.say(`Not ready: ${harness.displayName} (${harness.problem})`);
+    for (const harness of installed.filter((f) => f.tool?.note)) out.say(`  ${harness.tool?.note}`);
     if (notInstalled) out.say(`Also works with, once installed: ${notInstalled}`);
     if (!found.some((f) => f.ready)) out.say("No supported AI tool is ready on this computer, so Squid cannot use it yet. Install one, then start squid-agent again.");
 

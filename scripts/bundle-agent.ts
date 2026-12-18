@@ -3,10 +3,12 @@
 // No dependencies: types are removed with node:module's stripTypeScriptTypes and the modules are joined by scoping each one in a function.
 // Usage: imported by scripts/generate.ts.
 
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { join, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { lockProblem, toolProblem, toolVersionsFromLock } from "../agent/adapters.ts";
+import { parseAdapterTool } from "../agent/catalogue.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const entry = "agent/main.ts";
@@ -39,6 +41,30 @@ export function listedSources(known: any[]): unknown[] {
   });
 }
 
+// The lock file of every adapter (harnesses/adapters/<id>/package-lock.json, made by scripts/adapter-locks.ts). A descriptor whose adapter has none, or
+// whose lock is not for the adapter's exact version and integrity, stops the generation: what an install brings is always pinned.
+export function adapterLocks(sources: any[]): Record<string, string> {
+  const locks: Record<string, string> = {};
+
+  for (const source of sources.filter((s) => s.adapter)) {
+    const file = join(root, "harnesses", "adapters", source.id, "package-lock.json");
+    const text = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+    const problem = lockProblem(source.adapter, text);
+    if (problem) throw new Error(`harnesses/adapters/${source.id}/package-lock.json: ${problem} (run \`node scripts/adapter-locks.ts ${source.id}\`)`);
+
+    const adapter = { ...source.adapter, tool: parseAdapterTool(source.id, source.adapter.tool) };
+    const toolIssue = adapter.tool && toolProblem(adapter, text as string);
+    if (toolIssue) throw new Error(`harnesses/adapters/${source.id}/package-lock.json: ${toolIssue}`);
+
+    const derived = adapter.tool?.rangePackage ? toolVersionsFromLock(adapter, text as string) : source.versions;
+    if (adapter.tool?.rangePackage && (!derived || derived !== source.versions)) throw new Error(`harnesses/${source.id}.json: "versions" is ${JSON.stringify(source.versions)} but the adapter's own dependency says ${JSON.stringify(derived)} (run \`node scripts/adapter-locks.ts ${source.id}\`)`);
+
+    locks[source.id] = text as string;
+  }
+
+  return locks;
+}
+
 export function renderGenerated(): string {
   const dir = join(root, "harnesses");
   const sources = readdirSync(dir).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")));
@@ -50,6 +76,9 @@ export function renderGenerated(): string {
 export const runnerVersion: string = ${JSON.stringify(version)};
 
 export const harnessSources: unknown[] = ${JSON.stringify(sources, null, 2)};
+
+// The lock file of each adapter, from harnesses/adapters/<id>/package-lock.json: what npm ci installs.
+export const adapterLocks: Record<string, string> = ${JSON.stringify(adapterLocks(sources), null, 2)};
 
 // Generated from registry/registry.json (a pinned copy of https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json).
 export const listedSources: unknown[] = ${JSON.stringify(listed, null, 2)};

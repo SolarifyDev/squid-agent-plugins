@@ -4,8 +4,8 @@
 import * as n_node_fs from "node:fs";
 import * as n_node_path from "node:path";
 import * as n_node_readline from "node:readline";
-import * as n_node_child_process from "node:child_process";
 import * as n_node_os from "node:os";
+import * as n_node_child_process from "node:child_process";
 import * as n_node_crypto from "node:crypto";
 import * as n_node_net from "node:net";
 import * as n_node_util from "node:util";
@@ -453,6 +453,651 @@ class SquidApi {
 return { ApiError, RunnerRevokedError, CertificateError, AbortedError, parseServer, mcpUrlFor, isLocalHost, assertSafeTls, backoffDelay, sleepFor, retrying, SquidApi };
 })();
 
+const m_agent_env_ts = (() => {
+
+// Rule 5: the harness starts with an environment built from this short list, not a copy of the person's.
+// Anything else in their shell (cloud keys, tokens, SSH agent, NODE_OPTIONS) stays behind.
+
+const baseAllowList = [
+  "PATH", "PATHEXT", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TMP", "TEMP",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+  "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "USERNAME", "COMPUTERNAME",
+  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"
+];
+
+// `extra` is what one harness's own descriptor asks for (its own API key variable, for example).
+function harnessEnvironment(parent                                    , extra          )                         {
+  const allowed = new Set([...baseAllowList, ...extra].map((name) => name.toUpperCase()));
+  const env                         = {};
+
+  for (const [name, value] of Object.entries(parent)) {
+    if (value === undefined) continue;
+    if (allowed.has(name.toUpperCase()) || name.toUpperCase().startsWith("LC_")) env[name] = value;
+  }
+
+  return env;
+}
+
+return { baseAllowList, harnessEnvironment };
+})();
+
+const m_agent_toolchoice_ts = (() => {
+
+// Which tool answers: the person's own when its version is one Squid supports with this harness, else the one the adapter brings (and the person is told how
+// to get their own supported), else none. Pure: the same inputs give the same answer, so it is tested as a table.
+
+                                                               
+                                                                                                              
+
+const core = /(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?/;
+
+function parts(version        )                                                {
+  const match = core.exec(version);
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3]), match[4] !== undefined] : undefined;
+}
+
+// Negative: a is older than b. A pre-release is older than the release of the same numbers.
+function compareVersions(a        , b        )         {
+  const [x, y] = [parts(a), parts(b)];
+  if (!x || !y) return 0;
+
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return (x[i]          ) - (y[i]          );
+  return Number(y[3]) - Number(x[3]);
+}
+
+// ">=0.177.4 <0.178.0" or ">=2.1.327": the versions of the tool that work with the harness.
+function parseVersions(text        )        {
+  const match = /^>=(\d+\.\d+\.\d+)(?: <(\d+\.\d+\.\d+))?$/.exec(text.trim());
+  if (!match) throw new Error(`"${text}" is not a version range like ">=1.2.3" or ">=1.2.3 <1.3.0"`);
+  return { min: match[1], below: match[2] };
+}
+
+// What an npm dependency range allows, as a range written the way a descriptor writes it: ^0.177.4, ~1.2.3 or an exact version. Anything else is not understood.
+function rangeOfDependency(dependency        )                     {
+  const match = /^([\^~]?)(\d+)\.(\d+)\.(\d+)$/.exec(dependency.trim());
+  if (!match) return undefined;
+
+  const [, sign, major, minor, patch] = match.map((part, i) => (i >= 2 ? Number(part) : part))                                            ;
+  const from = `${major}.${minor}.${patch}`;
+  if (sign === "~") return `>=${from} <${major}.${minor + 1}.0`;
+  if (sign === "") return `>=${from} <${major}.${minor}.${patch + 1}`;
+  if (major > 0) return `>=${from} <${major + 1}.0.0`;
+  return minor > 0 ? `>=${from} <0.${minor + 1}.0` : `>=${from} <0.0.${patch + 1}`;
+}
+
+// "0.177.4 to 0.177.x" where that is what the range says, else in words.
+function describeRange(range       )         {
+  if (!range.below) return `${range.min} or newer`;
+
+  const [min, below] = [parts(range.min)            , parts(range.below)            ];
+  if (below[2] === 0 && below[0] === min[0] && below[1] === min[1] + 1) return `${range.min} to ${min[0]}.${min[1]}.x`;
+  if (below[1] === 0 && below[2] === 0 && below[0] === min[0] + 1) return `${range.min} to ${min[0]}.x.x`;
+  return `${range.min} up to, but not including, ${range.below}`;
+}
+
+                           
+               
+                                                                                                                
+                               
+                              
+                            
+                                                                                                     
+                                                       
+  
+
+function supports(versions                    , ownVersion               )                                        {
+  if (!versions) return "yes";
+  if (!ownVersion || !parts(ownVersion)) return "unknown";
+
+  const range = parseVersions(versions);
+  if (compareVersions(ownVersion, range.min) < 0) return "older";
+  return range.below && compareVersions(ownVersion, range.below) >= 0 ? "newer" : "yes";
+}
+
+function reason(input             , fit                               )         {
+  const range = describeRange(parseVersions(input.versions          ));
+  if (fit === "unknown") return `${input.name}'s version could not be read, and Squid supports ${range} with it`;
+  return `${input.name} ${input.ownVersion} is ${fit} than Squid supports with it (${range})`;
+}
+
+function update(input             )         {
+  return input.upgrade ? `update it: ${input.upgrade}.` : "update it to a supported version.";
+}
+
+function chooseTool(input             )             {
+  const fit = supports(input.versions, input.ownVersion);
+  if (fit === "yes") return { use: "own" };
+
+  const later = "A newer squid-agent may support it: run it again later.";
+  if (input.bundled) {
+    const which = `${input.name}${input.bundled.version ? ` ${input.bundled.version}` : ""}`;
+    return { use: "bundled", note: `${reason(input, fit)}; using the ${which} that comes with its adapter. ${fit === "newer" ? later : `To use your own, ${update(input)}`}` };
+  }
+
+  const own = update(input);
+  return { use: "none", problem: `${reason(input, fit)}. ${fit === "newer" ? later : `${own[0].toUpperCase()}${own.slice(1)}`}` };
+}
+
+// A check passed only with the tool the adapter brings, although the person's own is a supported version: it could not be started for Squid.
+function startedBadlyNote(input             )         {
+  const which = `${input.name}${input.bundled?.version ? ` ${input.bundled.version}` : ""}`;
+  return `${input.name}${input.ownVersion ? ` ${input.ownVersion}` : ""} could not be started for Squid; using the ${which} that comes with its adapter. To use your own, ${update(input)}`;
+}
+
+return { compareVersions, parseVersions, rangeOfDependency, describeRange, supports, chooseTool, startedBadlyNote };
+})();
+
+const m_agent_catalogue_ts = (() => {
+const { statSync, accessSync, constants, existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } = n_node_fs;
+const { homedir } = n_node_os;
+const { delimiter, dirname, join, isAbsolute, resolve } = n_node_path;
+const { spawn } = n_node_child_process;
+const { createHash } = n_node_crypto;
+const { harnessEnvironment } = m_agent_env_ts;
+const { parseVersions } = m_agent_toolchoice_ts;
+// The harness catalogue: one JSON descriptor per harness (harnesses/*.json), embedded at generate time.
+// A descriptor says how to detect a harness, start it, isolate it from the person's own settings, give it a system prompt,
+// how to recognise a permission request for the run's own Squid tools, and what it supports.
+// Everything here comes from the local catalogue; nothing the server sends can add to it.
+
+                                                                                                                                                  
+                                  
+                                                                          
+                                           
+                                         
+                                              
+                                                
+
+// Where an adapter writes which server and tool a call is for, in fields a model cannot write; `toolName` (optional) is the value of the call's `name`.
+                                                                                                    
+                                                            
+                                                             
+// The tool program the adapter package itself brings, used only when the person's own tool is not one of the descriptor's `versions`.
+// run: "node" for a script, "direct" for a native program. paths: where it is inside the adapter's install folder, by `<platform>-<arch>` (`linux-x64-musl` for musl),
+// or "*" for every computer. version: the file (a package.json) and field that state its version, else the version of the package it lies in.
+// rangePackage: the package whose dependency the adapter declares on it: the descriptor's `versions` is written from that (absent: `versions` is written by hand).
+                                                                                                                                                                            
+                                                                                                                          
+
+// Known: written by us with what we learned about the tool. Listed: only how to find and start it (generated from the ACP registry).
+// Own: a file of the person's on this computer. The server can never add or change any of them.
+                                              
+
+                          
+             
+             
+                      
+                                                                                                                                                                  
+                        
+                                                                                                      
+                                           
+                                                                                                                                       
+                                                                                                         
+                                                                                                                            
+                                                                                                                                                                 
+                                         
+                                                                           
+                                                                                                                                                                
+                                                                                                                                                      
+                                                                                                                                                                  
+                                                                                                                                                                                                                                                                                                                      
+                                                                                                                                                                                               
+                                             
+                                                                                                        
+                    
+                                                                                                                                                                           
+                                                                                                                                                                     
+                               
+                              
+                               
+                                                                                                          
+                  
+  
+
+// `tool`: which tool will answer. "own": the person's. "bundled": the one the adapter brings (`pending` while the adapter is not installed yet); `executable` is then
+// that tool's own script and `version` its version. `note` says in plain words why, and how to get the person's own supported.
+                                                                                                                                                                                                                                                                                      
+                                                                                                 
+
+const idPattern = /^[a-z][a-z0-9-]{0,39}$/;
+const defaultVersionPattern = "(\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?)";
+// A flag like these would answer the harness's own permission questions for it, so a descriptor may not carry one.
+const permissionSkippingFlag = /skip|yolo|dangerous|auto-?approve|bypass|allow-?all|no-?confirm|trust-?all/i;
+
+// ── Parsing ──────────────────────────────────────────────────────────
+
+function fail(id         , message        )        {
+  throw new Error(`harness descriptor "${String(id)}": ${message}`);
+}
+
+function object(id         , value         , field        )                      {
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail(id, `"${field}" is missing`);
+  return value                       ;
+}
+
+function text(id         , value         , field        )         {
+  if (typeof value !== "string" || value.trim() === "") fail(id, `"${field}" must be a non-empty string`);
+  return value;
+}
+
+function strings(id         , value         , field        )           {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) fail(id, `"${field}" must be a list of strings`);
+  return value;
+}
+
+function noPermissionSkipping(id         , args          , field        )       {
+  const bad = args.find((arg) => arg.startsWith("-") && permissionSkippingFlag.test(arg)) ?? (args.some((arg) => arg === "-y") ? "-y" : undefined);
+  if (bad) fail(id, `"${field}" carries ${bad}, a flag that skips permission requests`);
+}
+
+// The values the runner fills in: the harness's own settings directory and the path of the tool the person installed. Nothing else.
+const placeholderPattern = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const knownPlaceholders = new Set(["harnessHome", "toolPath"]);
+
+function onlyKnownPlaceholders(id         , values          )       {
+  for (const value of values)
+    for (const match of value.matchAll(placeholderPattern))
+      if (!knownPlaceholders.has(match[1])) fail(id, `unknown placeholder {${match[1]}}; only {harnessHome} and {toolPath} are known`);
+}
+
+function files(id         , value         , field        )                {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) fail(id, `"${field}" must be a list of files`);
+
+  return value.map((file     ) => {
+    const path = text(id, file?.path, `${field}.path`);
+    if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) fail(id, `"${field}" path "${path}" must stay inside the harness's own directory`);
+    return { path, content: typeof file.content === "string" ? file.content : fail(id, `"${field}" content must be text`) };
+  });
+}
+
+// "{server}: {tool}": exactly these two placeholders and fixed text around them, nothing else.
+function titleFormats(id         , value         )           {
+  const formats = strings(id, value ?? [], "permissions.titleFormats");
+  for (const format of formats) if (!format.includes("{server}") || !format.includes("{tool}") || format.replaceAll("{server}", "").replaceAll("{tool}", "").includes("{")) fail(id, `"permissions.titleFormats" entry "${format}" must contain {server} and {tool} and no other placeholder`);
+  return formats;
+}
+
+function versionsOf(id         , value         )         {
+  try {
+    return (parseVersions(text(id, value, "versions")), value          );
+  } catch (error) {
+    return fail(id, `"versions": ${(error         ).message}`);
+  }
+}
+
+function insideAdapter(id         , path         , field        )         {
+  const value = text(id, path, field);
+  if (isAbsolute(value) || /^([A-Za-z]:|[\\/])/.test(value) || value.split(/[\\/]/).includes("..")) fail(id, `"${field}" "${value}" must stay inside the adapter's own folder`);
+  return value;
+}
+
+// A string is a script run by node, in every computer's folder; an object says how and where (see AdapterTool).
+function parseAdapterTool(id         , value         )                          {
+  if (value === undefined) return undefined;
+
+  const packageOf = (path        ) => /^node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(path)?.[1];
+  if (typeof value === "string") return { run: "node", paths: { "*": insideAdapter(id, value, "adapter.tool") }, version: undefined, rangePackage: packageOf(value) };
+
+  const tool = object(id, value, "adapter.tool");
+  if (tool.run !== "node" && tool.run !== "direct") fail(id, `"adapter.tool.run" must be "node" or "direct"`);
+
+  const paths = Object.fromEntries(Object.entries(object(id, tool.paths, "adapter.tool.paths")).map(([key, path]) => [key, insideAdapter(id, path, `adapter.tool.paths.${key}`)]));
+  if (Object.keys(paths).length === 0) fail(id, `"adapter.tool.paths" is empty`);
+
+  const version = tool.version === undefined ? undefined : { file: insideAdapter(id, object(id, tool.version, "adapter.tool.version").file, "adapter.tool.version.file"), field: text(id, tool.version.field, "adapter.tool.version.field") };
+  return { run: tool.run, paths, version, rangePackage: tool.rangePackage === undefined ? undefined : text(id, tool.rangePackage, "adapter.tool.rangePackage") };
+}
+
+function parseAdapter(id         , value         )                      {
+  if (value === undefined) return undefined;
+
+  const adapter = object(id, value, "adapter");
+  const integrity = text(id, adapter.integrity, "adapter.integrity");
+  if (!/^sha512-[A-Za-z0-9+/=]+$/.test(integrity)) fail(id, `"adapter.integrity" must be an npm sha512 integrity`);
+  if (!/^\d+\.\d+\.\d+$/.test(text(id, adapter.version, "adapter.version"))) fail(id, `"adapter.version" must be an exact version, never a range or a tag`);
+
+  return { package: text(id, adapter.package, "adapter.package"), version: adapter.version, integrity, bin: text(id, adapter.bin, "adapter.bin"), tool: parseAdapterTool(id, adapter.tool) };
+}
+
+function parseSystemPrompt(id         , value         )                             {
+  const prompt = object(id, value, "systemPrompt");
+  if (prompt.kind === "firstPrompt") return { kind: "firstPrompt" };
+  if (prompt.kind !== "meta") fail(id, `"systemPrompt.kind" must be "meta" or "firstPrompt"`);
+
+  const path = strings(id, prompt.path, "systemPrompt.path");
+  if (path.length === 0) fail(id, `"systemPrompt.path" is empty`);
+  return { kind: "meta", path };
+}
+
+function parseDescriptor(source         , kind       = "known")             {
+  const raw = object("?", source, "descriptor");
+  const id = text("?", raw.id, "id");
+  if (!idPattern.test(id)) fail(id, `"id" must be lower-case letters, digits and dashes`);
+
+  const detect = object(id, raw.detect, "detect");
+  const acp = object(id, raw.acp, "acp");
+  const isolation = object(id, raw.isolation, "isolation");
+  const permissions = raw.permissions === undefined ? {} : object(id, raw.permissions, "permissions");
+  const mcpTool = permissions.mcpTool === undefined ? undefined : object(id, permissions.mcpTool, "permissions.mcpTool");
+  const tripwire = raw.tripwire === undefined ? {} : object(id, raw.tripwire, "tripwire");
+  const localTools = raw.localTools === undefined ? {} : object(id, raw.localTools, "localTools");
+  const checked = raw.checked === undefined ? undefined : object(id, raw.checked, "checked");
+  const capabilities = raw.capabilities === undefined ? {} : object(id, raw.capabilities, "capabilities");
+  if (raw.mcp !== "stdio" && raw.mcp !== "http" && raw.mcp !== undefined) fail(id, `"mcp" must be "stdio" or "http"`);
+
+  const acpArgs = strings(id, acp.args, "acp.args");
+  const isolationArgs = strings(id, isolation.args ?? [], "isolation.args");
+  const isolationEnv = (isolation.env ?? {})                          ;
+  const privateHome = isolation.privateHome === true;
+  const isolationFiles = files(id, isolation.files, "isolation.files");
+  if (isolationArgs.length === 0 && Object.keys(isolationEnv).length === 0 && !privateHome) fail(id, `"isolation" must give the harness its own settings (args, env or privateHome)`);
+  const toolArgs = strings(id, localTools.args ?? [], "localTools.args");
+  const toolEnv = (localTools.env ?? {})                          ;
+  noPermissionSkipping(id, acpArgs, "acp.args");
+  noPermissionSkipping(id, isolationArgs, "isolation.args");
+  noPermissionSkipping(id, toolArgs, "localTools.args");
+  if (kind === "known" && !checked) fail(id, `"checked" is required: "live" with the version it was run with, or "docs"`);
+  if (checked && !["live", "docs"].includes(checked.status)) fail(id, `"checked.status" must be "live" or "docs"`);
+  if (checked?.status === "live" && typeof checked.version !== "string") fail(id, `"checked.version" is required when "checked" is "live"`);
+  const signIn = raw.signIn === undefined ? undefined : { args: strings(id, object(id, raw.signIn, "signIn").args, "signIn.args") };
+  const toolFiles = files(id, localTools.files, "localTools.files");
+  onlyKnownPlaceholders(id, [...isolationArgs, ...Object.values(isolationEnv), ...(signIn?.args ?? []), ...toolArgs, ...Object.values(toolEnv), ...isolationFiles.map((f) => f.content), ...toolFiles.map((f) => f.content), ...strings(id, acp.args, "acp.args")]);
+
+  return {
+    id,
+    displayName: text(id, raw.displayName, "displayName"),
+    detect: {
+      command: text(id, detect.command, "detect.command"),
+      versionArgs: strings(id, detect.versionArgs, "detect.versionArgs"),
+      versionPattern: new RegExp(typeof detect.versionPattern === "string" ? detect.versionPattern : defaultVersionPattern),
+      fallbackPaths: strings(id, detect.fallbackPaths ?? [], "detect.fallbackPaths")
+    },
+    acp: { command: text(id, acp.command, "acp.command"), args: acpArgs },
+    kind,
+    mcp: raw.mcp === "http" ? "http" : "stdio",
+    isolation: { args: isolationArgs, env: isolationEnv, privateHome, files: isolationFiles },
+    localTools: { args: toolArgs, env: toolEnv, files: toolFiles, meta: localTools.meta === undefined ? undefined : object(id, localTools.meta, "localTools.meta"), unswitchable: typeof localTools.unswitchable === "string" ? localTools.unswitchable : undefined },
+    signIn,
+    systemPrompt: raw.systemPrompt === undefined ? { kind: "firstPrompt" } : parseSystemPrompt(id, raw.systemPrompt),
+    permissions: { mcpTool: mcpTool && { toolName: mcpTool.toolName === undefined ? undefined : text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") }, nameFields: strings(id, permissions.nameFields ?? [], "permissions.nameFields"), titleFormats: titleFormats(id, permissions.titleFormats), normalizeServer: permissions.normalizeServer === true, requestFlag: permissions.requestFlag === undefined ? undefined : text(id, permissions.requestFlag, "permissions.requestFlag"), requestKind: permissions.requestKind === undefined ? undefined : text(id, permissions.requestKind, "permissions.requestKind") },
+    tripwire: { allowReadsUnderHome: tripwire.allowReadsUnderHome === true },
+    capabilities: { loadSession: capabilities.loadSession !== false, cancel: capabilities.cancel !== false, usage: capabilities.usage !== false, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
+    envPass: strings(id, object(id, raw.env ?? { pass: [] }, "env").pass ?? [], "env.pass"),
+    versions: raw.versions === undefined ? undefined : versionsOf(id, raw.versions),
+    upgrade: raw.upgrade === undefined ? undefined : text(id, raw.upgrade, "upgrade"),
+    adapter: parseAdapter(id, raw.adapter),
+    checked: checked && { status: checked.status, version: typeof checked.version === "string" ? checked.version : undefined, docs: typeof checked.docs === "string" ? checked.docs : undefined },
+    source
+  };
+}
+
+function buildCatalogue(sources           , kind       = "known", base            )            {
+  const byId = new Map                    (base?.all().map((d) => [d.id, d]));
+
+  for (const descriptor of sources.map((source) => parseDescriptor(source, kind))) {
+    if (byId.has(descriptor.id)) throw new Error(`harness "${descriptor.id}" is described twice`);
+    byId.set(descriptor.id, descriptor);
+  }
+
+  return { get: (id) => byId.get(id), all: () => [...byId.values()] };
+}
+
+// A stable fingerprint of a descriptor: a check is valid only for the descriptor it was run with.
+function descriptorHash(descriptor            )         {
+  const canonical = (value         )          => (Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, canonical((value                           )[k])])) : value);
+  return createHash("sha256").update(JSON.stringify(canonical(descriptor.source))).digest("hex");
+}
+
+// ── Starting ─────────────────────────────────────────────────────────
+
+// The per-user folders a tool looks in: all pointed into the harness's own directory, so none of the person's settings, rules,
+// MCP servers, plugins or hooks are found.
+function privateHomeEnv(harnessHome        )                         {
+  const at = (name        ) => join(harnessHome, "home", name);
+  return { HOME: at(""), USERPROFILE: at(""), APPDATA: at("AppData-Roaming"), LOCALAPPDATA: at("AppData-Local"), XDG_CONFIG_HOME: at(".config"), XDG_DATA_HOME: at(".local-share"), XDG_CACHE_HOME: at(".cache"), XDG_STATE_HOME: at(".local-state") };
+}
+
+                                                                                      
+
+// The command, arguments and environment to start a harness's ACP server: its own arguments, then the ones that isolate it from the person's
+// settings and the ones that switch its local tools off. `toolPath` is the tool in use (an adapter must use it, not a second copy); when it is the one the
+// adapter brings (`bundled`) the adapter finds that itself, so what points it at a tool of the person's ({toolPath}) is left out.
+function launchSpec(descriptor            , executable        , harnessHome        , bundled = false)         {
+  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", executable);
+  const all = { ...(descriptor.isolation.privateHome ? privateHomeEnv(harnessHome) : {}), ...descriptor.isolation.env, ...descriptor.localTools.env };
+  const env = Object.entries(all).filter(([, value]) => !(bundled && value.includes("{toolPath}")));
+
+  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args, ...descriptor.localTools.args].map(fill), env: Object.fromEntries(env.map(([name, value]) => [name, fill(value)])) };
+}
+
+// Writes the settings files a descriptor wants in the harness's own directory (to switch local tools off, for instance). Always inside it.
+                                                                            
+
+// On macOS a tool looks for its keychain under HOME; with HOME moved the default keychain cannot be found (a sign-in may warn or fall back to a plain file).
+// So ONE link is made: <private home>/Library/Keychains to the person's own Library/Keychains. Tools that keep their sign-in there then use their own entry
+// as they always do; we read nothing. Nothing else of the person's home is linked, and removing a harness home removes the link, never what it points at.
+function linkKeychains(harnessHome        , options             )       {
+  if ((options.platform ?? process.platform) !== "darwin" || !options.realHome) return;
+
+  const target = join(options.realHome, "Library", "Keychains");
+  const link = join(harnessHome, "home", "Library", "Keychains");
+  if (!existsSync(target)) return;
+
+  try {
+    if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) return;
+    if (!lstatSync(link).isSymbolicLink()) return;
+    unlinkSync(link);
+  } catch {
+    // Nothing there yet.
+  }
+
+  mkdirSync(dirname(link), { recursive: true, mode: 0o700 });
+  symlinkSync(target, link, "dir");
+}
+
+function writeHarnessFiles(descriptor            , harnessHome        , toolPath        , home              = {})       {
+  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", toolPath);
+
+  for (const file of [...descriptor.isolation.files, ...descriptor.localTools.files]) {
+    const target = resolve(harnessHome, file.path);
+    if (!target.startsWith(resolve(harnessHome))) throw new Error(`harness file ${file.path} is outside the harness's directory`);
+
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    writeFileSync(target, fill(file.content), { mode: 0o600 });
+  }
+
+  if (!descriptor.isolation.privateHome) return;
+
+  for (const dir of Object.values(privateHomeEnv(harnessHome))) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  linkKeychains(harnessHome, home);
+}
+
+// The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none. It runs the tool that will be used, so what
+// it saves is what the session reads; the tool an adapter brings (`bundledRun`) is run as its descriptor says:
+// a script by node, a native program directly.
+function signInSpec(descriptor            , executable        , harnessHome        , bundledRun                     )                                                                               {
+  if (!descriptor.signIn) return undefined;
+
+  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", executable);
+  const args = descriptor.signIn.args.map(fill);
+  const env = launchSpec(descriptor, executable, harnessHome, bundledRun !== undefined).env;
+
+  return bundledRun === "node" ? { command: process.execPath, args: [executable, ...args], env } : { command: executable, args, env };
+}
+
+// The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.
+function signInHint(descriptor            , harnessHome        )                     {
+  if (!descriptor.signIn) return undefined;
+
+  const quote = (text        ) => (/\s/.test(text) ? `"${text}"` : text);
+  return [descriptor.detect.command, ...descriptor.signIn.args.map((arg) => quote(arg.replaceAll("{harnessHome}", harnessHome)))].join(" ");
+}
+
+function merged(into                     , from                     )                      {
+  for (const [key, value] of Object.entries(from)) into[key] = value && typeof value === "object" && !Array.isArray(value) && into[key] && typeof into[key] === "object" ? merged(into[key], value) : structuredClone(value);
+  return into;
+}
+
+// What the descriptor adds to session/new's _meta: the system prompt where the harness takes it (a harness with no such slot gets it in front
+// of the first prompt instead) and whatever switches its local tools off.
+function systemPromptParams(descriptor            , prompt        )                          {
+  const meta                      = descriptor.localTools.meta ? structuredClone(descriptor.localTools.meta) : {};
+
+  if (descriptor.systemPrompt.kind === "meta") {
+    const path = [...descriptor.systemPrompt.path];
+    const leaf = path.pop()          ;
+    const inner = path.reduce((node, key) => (node[key] ??= {}), meta);
+    inner[leaf] = prompt;
+  }
+
+  return Object.keys(meta).length === 0 ? {} : { _meta: merged({}, meta) };
+}
+
+// ── Detection ────────────────────────────────────────────────────────
+
+function expandHome(path        )         {
+  return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+}
+
+function isExecutable(path        )          {
+  try {
+    if (!statSync(path).isFile()) return false;
+    if (process.platform !== "win32") accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function pathCandidates(name        , env                                    )           {
+  const dirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter(Boolean);
+  const extensions = process.platform === "win32" ? ["", ...(env.PATHEXT ?? ".EXE;.CMD").split(";").map((e) => e.toLowerCase())] : [""];
+
+  return dirs.flatMap((dir) => extensions.map((extension) => join(dir, name + extension)));
+}
+
+function resolveExecutable(name        , fallbackPaths          , env                                    )                     {
+  const candidates = [...pathCandidates(name, env), ...fallbackPaths.map(expandHome).filter((path) => isAbsolute(path))];
+  return candidates.find(isExecutable);
+}
+
+function runVersion(executable        , args          , env                        , timeoutMs        )                                                   {
+  return new Promise((resolve) => {
+    let output = "";
+    const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const timer = setTimeout(() => child.kill(), timeoutMs);
+
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.stderr.on("data", (chunk) => (output += chunk));
+    child.on("error", () => resolve({ code: null, output }));
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, output });
+    });
+  });
+}
+
+async function detectHarness(descriptor            , envSource                                    , timeoutMs = 10_000)                    {
+  const base = { id: descriptor.id, displayName: descriptor.displayName, ready: false, version: null, executable: null };
+  const executable = resolveExecutable(descriptor.detect.command, descriptor.detect.fallbackPaths, envSource);
+  if (!executable) return { ...base, problem: `${descriptor.displayName} is not installed (no "${descriptor.detect.command}" command found)` };
+
+  const env = harnessEnvironment(envSource, descriptor.envPass);
+  const { code, output } = await runVersion(executable, descriptor.detect.versionArgs, env, timeoutMs);
+  if (code !== 0) return { ...base, executable, problem: `could not run "${descriptor.detect.command} ${descriptor.detect.versionArgs.join(" ")}" (exit ${code ?? "none"})` };
+
+  return { ...base, executable, ready: true, version: descriptor.detect.versionPattern.exec(output)?.[1] ?? null, problem: null };
+}
+
+return { parseAdapterTool, parseDescriptor, buildCatalogue, descriptorHash, launchSpec, writeHarnessFiles, signInSpec, signInHint, systemPromptParams, resolveExecutable, detectHarness };
+})();
+
+const m_agent_checks_ts = (() => {
+const { existsSync, readFileSync } = n_node_fs;
+const { join } = n_node_path;
+const { writePrivateFile } = m_bridge_forwarding_ts;
+const { descriptorHash,                                } = m_agent_catalogue_ts;
+// The result of the safety check, kept per harness in <dataDir>/checks.json (ids, versions, a hash and times; no conversation text).
+// A harness answers in Squid only after it passed the check on THIS computer, for this version of the tool, of its adapter and of its descriptor:
+// any change asks for a new check.
+
+                                                   
+                                 
+                                                           
+                                                                                
+
+// `toolKind`: which tool passed, the person's own (also when absent: records of earlier versions) or the one its adapter brings; `toolVersion` is that tool's version.
+                                                                                                                                                                                                                                                                                                                                                                                    
+
+class CheckStore {
+                   path        ;
+          records                             ;
+
+  constructor(dataDir        ) {
+    this.path = join(dataDir, "checks.json");
+    this.records = this.read();
+  }
+
+  get(id        )                          {
+    this.records = this.read();
+    return this.records[id];
+  }
+
+  // Passed on this computer, for exactly this tool, adapter and descriptor.
+  valid(descriptor            , installed                                    )          {
+    const record = this.get(descriptor.id);
+    return Boolean(record && record.at > 0 && (record.toolKind ?? "own") === (installed.tool?.kind ?? "own") && record.toolVersion === installed.version && record.adapterVersion === (descriptor.adapter?.version ?? null) && record.descriptorHash === descriptorHash(descriptor));
+  }
+
+  // `proof`: the exact names of the tools it said it can call, how many local tools it tried and was refused, and how many questions the check asked.
+  pass(descriptor            , installed                                    , autoRecheck         , proof                                                                                                                                                                                  = {})       {
+    this.records[descriptor.id] = { toolKind: installed.tool?.kind ?? "own", toolVersion: installed.version, adapterVersion: descriptor.adapter?.version ?? null, descriptorHash: descriptorHash(descriptor), at: Date.now(), attemptedAt: Date.now(), autoRecheck, ...proof };
+    this.write();
+  }
+
+  attempted(id        )       {
+    const record = this.records[id] ?? { toolVersion: null, adapterVersion: null, descriptorHash: "", at: 0 };
+    this.records[id] = { ...record, attemptedAt: Date.now() };
+    this.write();
+  }
+
+  // A tool that ran something without asking: whatever it passed before no longer counts.
+  invalidate(id        )       {
+    const record = this.records[id];
+    if (!record) return;
+
+    this.records[id] = { ...record, at: 0 };
+    this.write();
+  }
+
+          read()                              {
+    try {
+      return existsSync(this.path) ? (JSON.parse(readFileSync(this.path, "utf8"))                               ) : {};
+    } catch {
+      return {};
+    }
+  }
+
+          write()       {
+    writePrivateFile(this.path, `${JSON.stringify(this.records, null, 2)}\n`);
+  }
+}
+
+const major = (version               ) => (version ?? "").split(".").slice(0, 2).join(".");
+
+// Only the patch part of the tool's version changed and the person agreed once: the check may run again by itself, at most once a day.
+function mayRecheckAutomatically(store            , descriptor            , installed                                    , now = Date.now())          {
+  const record = store.get(descriptor.id);
+  if (!record?.autoRecheck || record.at === 0 || !installed.version || (record.toolKind ?? "own") !== (installed.tool?.kind ?? "own")) return false;
+  if (major(record.toolVersion) !== major(installed.version) || record.descriptorHash !== descriptorHash(descriptor) || record.adapterVersion !== (descriptor.adapter?.version ?? null)) return false;
+
+  return now - (record.attemptedAt ?? 0) > 24 * 3600_000;
+}
+
+return { CheckStore, mayRecheckAutomatically };
+})();
+
 const m_agent_secrets_ts = (() => {
 const { existsSync, readFileSync } = n_node_fs;
 const { join } = n_node_path;
@@ -677,16 +1322,23 @@ return { execFile, createTokenStore };
 })();
 
 const m_agent_adapters_ts = (() => {
-const { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } = n_node_fs;
-const { join } = n_node_path;
+const { existsSync, readFileSync, mkdirSync, realpathSync, rmSync, writeFileSync } = n_node_fs;
+const { dirname, join } = n_node_path;
+const { detectHarness, descriptorHash,                                                                } = m_agent_catalogue_ts;
+const { CheckStore } = m_agent_checks_ts;
+const { chooseTool, rangeOfDependency, startedBadlyNote } = m_agent_toolchoice_ts;
 const { execFile,           } = m_agent_secrets_ts;
-// Adapters: Claude Code and Codex speak ACP through separate npm packages. A descriptor names the package, an exact version and its integrity;
-// the runner installs it (after asking) into <dataDir>/adapters/<id>/<version> with install scripts off and the integrity checked, and starts it by path.
+// Adapters: Claude Code and Codex speak ACP through separate npm packages. A descriptor names the package, an exact version and its integrity, and a lock
+// file pins everything else the package brings (harnesses/adapters/<id>/package-lock.json); the runner installs it (after asking) into
+// <dataDir>/adapters/<id>/<version> with `npm ci`, install scripts off and every package's integrity checked, and starts it by path.
+// An adapter that brings the tool itself (`adapter.tool`) uses it only when the person's own tool is not a version the descriptor supports.
 // No unpinned npx, and never a download without the person's say-so.
 
-                                                                                     
-                                 
-                                                          
+                                                                                                   
+                                          
+                                                                                                                               
+                                         
+                                                                                  
                                                    
 
 function adapterDir(dataDir        , descriptor            )         {
@@ -711,12 +1363,142 @@ function adapterEntry(dataDir        , descriptor            )                  
   }
 
   const entry = join(dir, "node_modules", ...adapter.package.split("/"), adapter.bin);
+  if (adapter.tool && !resolveToolPath(dir, adapter.tool)) return undefined;
+
   return existsSync(entry) ? entry : undefined;
+}
+
+// Linux has glibc and musl builds; which one is the computer's is read the way the Claude SDK reads it: the glibc version is in the process report only on glibc.
+function isMusl()          {
+  return process.platform === "linux" && !(process.report?.getReport()       )?.header?.glibcVersionRuntime;
+}
+
+// The keys of `paths` to try, best first: `<platform>-<arch>` (on Linux the build for this libc first, the other as a fallback), then "*".
+function toolKeys(platform         = process.platform, arch         = process.arch, musl          = isMusl())           {
+  const own = `${platform}-${arch}`;
+  return [...(platform === "linux" ? (musl ? [`${own}-musl`, own] : [own, `${own}-musl`]) : [own]), "*"];
+}
+
+// Where the tool is inside the adapter's folder `dir`: the first of its paths for this computer that exists.
+function resolveToolPath(dir        , tool             , keys           = toolKeys())                     {
+  return keys.map((key) => tool.paths[key]).filter((path) => path !== undefined).map((path) => join(dir, path)).find((path) => existsSync(path));
+}
+
+// The tool program the adapter brought, or undefined when the descriptor names none or it is not there.
+function adapterToolPath(dataDir        , descriptor            )                     {
+  const tool = descriptor.adapter?.tool;
+  return tool ? resolveToolPath(adapterDir(dataDir, descriptor), tool) : undefined;
+}
+
+// The version of the tool the adapter brought: where its descriptor says (a field of a package.json that states it), else the nearest package.json above the
+// tool, inside the adapter's folder. Never by running it.
+function ownToolVersion(dataDir        , descriptor            )                     {
+  const tool = adapterToolPath(dataDir, descriptor);
+  const root = adapterDir(dataDir, descriptor);
+  const stated = descriptor.adapter?.tool?.version;
+  if (!tool) return undefined;
+  if (stated) return readField(join(root, stated.file), stated.field);
+
+  for (let dir = dirname(tool); dir.startsWith(root) && dir !== root; dir = dirname(dir)) {
+    const version = readField(join(dir, "package.json"), "version");
+    if (version) return version;
+  }
+
+  return undefined;
+}
+
+function readField(file        , field        )                     {
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8"))[field];
+    return typeof value === "string" ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// How the bundled tool is run when `executable` is it ("node" or "direct"), undefined when it is not: the person's own.
+function bundledRun(dataDir        , descriptor            , executable               )                                 {
+  return executable !== null && adapterToolPath(dataDir, descriptor) === executable ? descriptor.adapter?.tool?.run : undefined;
+}
+
+const isBundledTool = (dataDir        , descriptor            , executable               )          => bundledRun(dataDir, descriptor, executable) !== undefined;
+
+// Detection of the person's tool, and the choice of the tool that answers: theirs when its version is one the descriptor supports, else the one the adapter brings
+// (and a note that says how to get theirs supported). The chosen tool is `executable` and its version is `version`: that is what is shown, reported to Squid,
+// started, signed in and recorded by a check. A tool that passed its check only as the bundled one stays the bundled one, unless `fresh` asks for a new choice.
+async function detectTool(dataDir        , descriptor            , env                                    , options                      = {})                    {
+  const found = await detectHarness(descriptor, env);
+  if (!found.ready || (!descriptor.versions && !descriptor.adapter?.tool)) return found;
+
+  const input = { name: descriptor.displayName, versions: descriptor.versions, upgrade: descriptor.upgrade, ownVersion: found.version, bundled: descriptor.adapter?.tool ? { version: ownToolVersion(dataDir, descriptor) } : undefined };
+  const choice = chooseTool(input);
+  if (choice.use === "none") return { ...found, ready: false, action: null, problem: choice.problem };
+
+  const bundledAfterCheck = choice.use === "own" && input.bundled && !options.fresh && recordedBundled(dataDir, descriptor);
+  if (choice.use === "own" && !bundledAfterCheck) return { ...found, tool: { kind: "own", note: undefined } };
+
+  const note = choice.use === "bundled" ? choice.note : startedBadlyNote(input);
+  const path = adapterToolPath(dataDir, descriptor);
+  return path ? { ...found, executable: path, version: input.bundled?.version ?? found.version, tool: { kind: "bundled", note } } : { ...found, tool: { kind: "bundled", note, pending: true } };
+}
+
+// The last check of this harness on this computer passed with the tool the adapter brings.
+function recordedBundled(dataDir        , descriptor            )          {
+  const record = new CheckStore(dataDir).get(descriptor.id);
+  return record?.at !== undefined && record.at > 0 && record.toolKind === "bundled" && record.adapterVersion === descriptor.adapter?.version && record.descriptorHash === descriptorHash(descriptor);
 }
 
                                                                           
 
-// The integrity npm recorded for the package we asked for, read from the lock file the install wrote.
+// The package.json an adapter is installed from, the same text when the lock is made and when it is used (npm ci needs the two to agree).
+function adapterPackageJson(adapter         )         {
+  return `${JSON.stringify({ name: "squid-agent-adapter", private: true, dependencies: { [adapter.package]: adapter.version } }, null, 2)}\n`;
+}
+
+// Why a lock file is not the pinned one for this adapter, or undefined when it is: the adapter at exactly the descriptor's version and integrity,
+// and an integrity for every package, so that npm checks each of them.
+function lockProblem(adapter         , lockText                    )                     {
+  if (!lockText) return `there is no lock file pinning what ${adapter.package} brings`;
+
+  let lock     ;
+  try {
+    lock = JSON.parse(lockText);
+  } catch {
+    return "its lock file is not JSON";
+  }
+
+  const packages = lock?.packages                                   ;
+  const entry = packages?.[`node_modules/${adapter.package}`];
+  if (lock?.lockfileVersion !== 3 || !packages) return "its lock file is not an npm lockfileVersion 3 file";
+  if (packages[""]?.dependencies?.[adapter.package] !== adapter.version) return `its lock file does not ask for ${adapter.package}@${adapter.version}`;
+  if (entry?.version !== adapter.version || entry?.integrity !== adapter.integrity) return `its lock file does not pin ${adapter.package}@${adapter.version} with the descriptor's integrity`;
+
+  const unchecked = Object.entries(packages).find(([name, one]) => name !== "" && !one.link && !one.integrity);
+  return unchecked ? `its lock file has no integrity for ${unchecked[0]}` : undefined;
+}
+
+// The versions of the person's tool the adapter works with, from what the adapter package itself depends on (codex-acp asks for @openai/codex ^0.177.4:
+// ">=0.177.4 <0.178.0"). The tool package is the tool's `rangePackage`. Undefined when there is none or the dependency is not understood.
+function toolVersionsFromLock(adapter         , lockText        )                     {
+  const toolPackage = adapter.tool?.rangePackage;
+  if (!toolPackage) return undefined;
+
+  try {
+    const dependency = JSON.parse(lockText).packages?.[`node_modules/${adapter.package}`]?.dependencies?.[toolPackage];
+    return typeof dependency === "string" ? rangeOfDependency(dependency) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Why the paths of the tool the adapter brings do not fit its lock file: each must lie in a package the lock has.
+function toolProblem(adapter         , lockText        )                     {
+  const packages = JSON.parse(lockText).packages ?? {};
+  const missing = Object.values(adapter.tool?.paths ?? {}).find((path) => !packages[/^(node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(path)?.[1] ?? ""]);
+  return missing ? `the tool path ${missing} is not in a package of its lock file` : undefined;
+}
+
+// The integrity npm recorded for the package we asked for, read from the lock file the install used.
 function lockedIntegrity(dir        , packageName        )                     {
   try {
     const lock = JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8"));
@@ -726,19 +1508,24 @@ function lockedIntegrity(dir        , packageName        )                     {
   }
 }
 
-// Installs the pinned adapter. The caller has already asked the person. Scripts are off (--ignore-scripts): nothing of the package or of its
-// dependencies runs at install time. If the integrity is not the pinned one the install is removed again.
-async function installAdapter(options                                                                        )                         {
+// Installs the pinned adapter from its lock file. The caller has already asked the person. Scripts are off (--ignore-scripts): nothing of the package or of
+// its dependencies runs at install time, and `npm ci` checks every package against the lock's integrity. If anything is off the install is removed again.
+async function installAdapter(options                                                                                                  )                         {
   const adapter = options.descriptor.adapter           ;
   const dir = adapterDir(options.dataDir, options.descriptor);
   const exec = options.exec ?? execFile;
 
+  const problem = lockProblem(adapter, options.lock);
+  if (problem) return { ok: false, message: `${adapter.package}@${adapter.version} was not installed: ${problem}` };
+
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "squid-agent-adapter", private: true }));
+  writeFileSync(join(dir, "package.json"), adapterPackageJson(adapter));
+  writeFileSync(join(dir, "package-lock.json"), options.lock          );
 
+  // The real path: npm 11 and later cannot match its lock to a folder it reaches through a symlink (macOS /var, a linked home).
   try {
-    const result = await exec(options.npm ?? (process.platform === "win32" ? "npm.cmd" : "npm"), ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--save-exact", "--package-lock", "--prefix", dir, `${adapter.package}@${adapter.version}`]);
+    const result = await exec(options.npm ?? (process.platform === "win32" ? "npm.cmd" : "npm"), ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", realpathSync(dir)]);
     if (result.code !== 0) return failed(dir, `npm could not install ${adapter.package}@${adapter.version}`);
   } catch (error) {
     return failed(dir, `npm could not be run: ${(error         ).message}`);
@@ -748,6 +1535,8 @@ async function installAdapter(options                                           
   if (integrity !== adapter.integrity) return failed(dir, `${adapter.package}@${adapter.version} is not the package this version of squid-agent was checked against (integrity differs); it was not installed`);
 
   writeFileSync(join(dir, "installed.json"), JSON.stringify({ package: adapter.package, version: adapter.version, integrity }));
+  if (adapter.tool && !resolveToolPath(dir, adapter.tool)) return failed(dir, `${adapter.package} did not bring its tool for this computer (${Object.values(adapter.tool.paths).join(", ")})`);
+
   return adapterEntry(options.dataDir, options.descriptor) ? { ok: true } : failed(dir, `${adapter.package} has no ${adapter.bin}`);
 }
 
@@ -756,492 +1545,7 @@ function failed(dir        , message        )                {
   return { ok: false, message };
 }
 
-return { adapterDir, adapterEntry, installAdapter };
-})();
-
-const m_agent_env_ts = (() => {
-
-// Rule 5: the harness starts with an environment built from this short list, not a copy of the person's.
-// Anything else in their shell (cloud keys, tokens, SSH agent, NODE_OPTIONS) stays behind.
-
-const baseAllowList = [
-  "PATH", "PATHEXT", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TMP", "TEMP",
-  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
-  "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "USERNAME", "COMPUTERNAME",
-  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"
-];
-
-// `extra` is what one harness's own descriptor asks for (its own API key variable, for example).
-function harnessEnvironment(parent                                    , extra          )                         {
-  const allowed = new Set([...baseAllowList, ...extra].map((name) => name.toUpperCase()));
-  const env                         = {};
-
-  for (const [name, value] of Object.entries(parent)) {
-    if (value === undefined) continue;
-    if (allowed.has(name.toUpperCase()) || name.toUpperCase().startsWith("LC_")) env[name] = value;
-  }
-
-  return env;
-}
-
-return { baseAllowList, harnessEnvironment };
-})();
-
-const m_agent_catalogue_ts = (() => {
-const { statSync, accessSync, constants, existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } = n_node_fs;
-const { homedir } = n_node_os;
-const { delimiter, dirname, join, isAbsolute, resolve } = n_node_path;
-const { spawn } = n_node_child_process;
-const { createHash } = n_node_crypto;
-const { harnessEnvironment } = m_agent_env_ts;
-// The harness catalogue: one JSON descriptor per harness (harnesses/*.json), embedded at generate time.
-// A descriptor says how to detect a harness, start it, isolate it from the person's own settings, give it a system prompt,
-// how to recognise a permission request for the run's own Squid tools, and what it supports.
-// Everything here comes from the local catalogue; nothing the server sends can add to it.
-
-                                                                                                                                                  
-                                  
-                                                                          
-                                           
-                                         
-                                              
-
-// Where an adapter writes which server and tool a call is for, in fields a model cannot write; `toolName` (optional) is the value of the call's `name`.
-                                                                                                    
-                                                            
-                                                             
-                                                                                           
-
-// Known: written by us with what we learned about the tool. Listed: only how to find and start it (generated from the ACP registry).
-// Own: a file of the person's on this computer. The server can never add or change any of them.
-                                              
-
-                          
-             
-             
-                      
-                                                                                                                                                                  
-                        
-                                                                                                      
-                                           
-                                                                                                                                       
-                                                                                                         
-                                                                                                                            
-                                                                                                                                                                 
-                                         
-                                                                           
-                                                                                                                                                                
-                                                                                                                                                      
-                                                                                                                                                                  
-                                                                                                                                                                                                                                                                                                                      
-                                                                                                                                                                                               
-                                             
-                                                                                                        
-                    
-                               
-                                                                                                          
-                  
-  
-
-                                                                                                                                                                                                     
-                                                                                                 
-
-const idPattern = /^[a-z][a-z0-9-]{0,39}$/;
-const defaultVersionPattern = "(\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?)";
-// A flag like these would answer the harness's own permission questions for it, so a descriptor may not carry one.
-const permissionSkippingFlag = /skip|yolo|dangerous|auto-?approve|bypass|allow-?all|no-?confirm|trust-?all/i;
-
-// ── Parsing ──────────────────────────────────────────────────────────
-
-function fail(id         , message        )        {
-  throw new Error(`harness descriptor "${String(id)}": ${message}`);
-}
-
-function object(id         , value         , field        )                      {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail(id, `"${field}" is missing`);
-  return value                       ;
-}
-
-function text(id         , value         , field        )         {
-  if (typeof value !== "string" || value.trim() === "") fail(id, `"${field}" must be a non-empty string`);
-  return value;
-}
-
-function strings(id         , value         , field        )           {
-  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) fail(id, `"${field}" must be a list of strings`);
-  return value;
-}
-
-function noPermissionSkipping(id         , args          , field        )       {
-  const bad = args.find((arg) => arg.startsWith("-") && permissionSkippingFlag.test(arg)) ?? (args.some((arg) => arg === "-y") ? "-y" : undefined);
-  if (bad) fail(id, `"${field}" carries ${bad}, a flag that skips permission requests`);
-}
-
-// The values the runner fills in: the harness's own settings directory and the path of the tool the person installed. Nothing else.
-const placeholderPattern = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
-const knownPlaceholders = new Set(["harnessHome", "toolPath"]);
-
-function onlyKnownPlaceholders(id         , values          )       {
-  for (const value of values)
-    for (const match of value.matchAll(placeholderPattern))
-      if (!knownPlaceholders.has(match[1])) fail(id, `unknown placeholder {${match[1]}}; only {harnessHome} and {toolPath} are known`);
-}
-
-function files(id         , value         , field        )                {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) fail(id, `"${field}" must be a list of files`);
-
-  return value.map((file     ) => {
-    const path = text(id, file?.path, `${field}.path`);
-    if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) fail(id, `"${field}" path "${path}" must stay inside the harness's own directory`);
-    return { path, content: typeof file.content === "string" ? file.content : fail(id, `"${field}" content must be text`) };
-  });
-}
-
-// "{server}: {tool}": exactly these two placeholders and fixed text around them, nothing else.
-function titleFormats(id         , value         )           {
-  const formats = strings(id, value ?? [], "permissions.titleFormats");
-  for (const format of formats) if (!format.includes("{server}") || !format.includes("{tool}") || format.replaceAll("{server}", "").replaceAll("{tool}", "").includes("{")) fail(id, `"permissions.titleFormats" entry "${format}" must contain {server} and {tool} and no other placeholder`);
-  return formats;
-}
-
-function parseAdapter(id         , value         )                      {
-  if (value === undefined) return undefined;
-
-  const adapter = object(id, value, "adapter");
-  const integrity = text(id, adapter.integrity, "adapter.integrity");
-  if (!/^sha512-[A-Za-z0-9+/=]+$/.test(integrity)) fail(id, `"adapter.integrity" must be an npm sha512 integrity`);
-  if (!/^\d+\.\d+\.\d+$/.test(text(id, adapter.version, "adapter.version"))) fail(id, `"adapter.version" must be an exact version, never a range or a tag`);
-
-  return { package: text(id, adapter.package, "adapter.package"), version: adapter.version, integrity, bin: text(id, adapter.bin, "adapter.bin") };
-}
-
-function parseSystemPrompt(id         , value         )                             {
-  const prompt = object(id, value, "systemPrompt");
-  if (prompt.kind === "firstPrompt") return { kind: "firstPrompt" };
-  if (prompt.kind !== "meta") fail(id, `"systemPrompt.kind" must be "meta" or "firstPrompt"`);
-
-  const path = strings(id, prompt.path, "systemPrompt.path");
-  if (path.length === 0) fail(id, `"systemPrompt.path" is empty`);
-  return { kind: "meta", path };
-}
-
-function parseDescriptor(source         , kind       = "known")             {
-  const raw = object("?", source, "descriptor");
-  const id = text("?", raw.id, "id");
-  if (!idPattern.test(id)) fail(id, `"id" must be lower-case letters, digits and dashes`);
-
-  const detect = object(id, raw.detect, "detect");
-  const acp = object(id, raw.acp, "acp");
-  const isolation = object(id, raw.isolation, "isolation");
-  const permissions = raw.permissions === undefined ? {} : object(id, raw.permissions, "permissions");
-  const mcpTool = permissions.mcpTool === undefined ? undefined : object(id, permissions.mcpTool, "permissions.mcpTool");
-  const tripwire = raw.tripwire === undefined ? {} : object(id, raw.tripwire, "tripwire");
-  const localTools = raw.localTools === undefined ? {} : object(id, raw.localTools, "localTools");
-  const checked = raw.checked === undefined ? undefined : object(id, raw.checked, "checked");
-  const capabilities = raw.capabilities === undefined ? {} : object(id, raw.capabilities, "capabilities");
-  if (raw.mcp !== "stdio" && raw.mcp !== "http" && raw.mcp !== undefined) fail(id, `"mcp" must be "stdio" or "http"`);
-
-  const acpArgs = strings(id, acp.args, "acp.args");
-  const isolationArgs = strings(id, isolation.args ?? [], "isolation.args");
-  const isolationEnv = (isolation.env ?? {})                          ;
-  const privateHome = isolation.privateHome === true;
-  const isolationFiles = files(id, isolation.files, "isolation.files");
-  if (isolationArgs.length === 0 && Object.keys(isolationEnv).length === 0 && !privateHome) fail(id, `"isolation" must give the harness its own settings (args, env or privateHome)`);
-  const toolArgs = strings(id, localTools.args ?? [], "localTools.args");
-  const toolEnv = (localTools.env ?? {})                          ;
-  noPermissionSkipping(id, acpArgs, "acp.args");
-  noPermissionSkipping(id, isolationArgs, "isolation.args");
-  noPermissionSkipping(id, toolArgs, "localTools.args");
-  if (kind === "known" && !checked) fail(id, `"checked" is required: "live" with the version it was run with, or "docs"`);
-  if (checked && !["live", "docs"].includes(checked.status)) fail(id, `"checked.status" must be "live" or "docs"`);
-  if (checked?.status === "live" && typeof checked.version !== "string") fail(id, `"checked.version" is required when "checked" is "live"`);
-  const signIn = raw.signIn === undefined ? undefined : { args: strings(id, object(id, raw.signIn, "signIn").args, "signIn.args") };
-  const toolFiles = files(id, localTools.files, "localTools.files");
-  onlyKnownPlaceholders(id, [...isolationArgs, ...Object.values(isolationEnv), ...(signIn?.args ?? []), ...toolArgs, ...Object.values(toolEnv), ...isolationFiles.map((f) => f.content), ...toolFiles.map((f) => f.content), ...strings(id, acp.args, "acp.args")]);
-
-  return {
-    id,
-    displayName: text(id, raw.displayName, "displayName"),
-    detect: {
-      command: text(id, detect.command, "detect.command"),
-      versionArgs: strings(id, detect.versionArgs, "detect.versionArgs"),
-      versionPattern: new RegExp(typeof detect.versionPattern === "string" ? detect.versionPattern : defaultVersionPattern),
-      fallbackPaths: strings(id, detect.fallbackPaths ?? [], "detect.fallbackPaths")
-    },
-    acp: { command: text(id, acp.command, "acp.command"), args: acpArgs },
-    kind,
-    mcp: raw.mcp === "http" ? "http" : "stdio",
-    isolation: { args: isolationArgs, env: isolationEnv, privateHome, files: isolationFiles },
-    localTools: { args: toolArgs, env: toolEnv, files: toolFiles, meta: localTools.meta === undefined ? undefined : object(id, localTools.meta, "localTools.meta"), unswitchable: typeof localTools.unswitchable === "string" ? localTools.unswitchable : undefined },
-    signIn,
-    systemPrompt: raw.systemPrompt === undefined ? { kind: "firstPrompt" } : parseSystemPrompt(id, raw.systemPrompt),
-    permissions: { mcpTool: mcpTool && { toolName: mcpTool.toolName === undefined ? undefined : text(id, mcpTool.toolName, "permissions.mcpTool.toolName"), serverField: text(id, mcpTool.serverField, "permissions.mcpTool.serverField"), toolField: text(id, mcpTool.toolField, "permissions.mcpTool.toolField") }, nameFields: strings(id, permissions.nameFields ?? [], "permissions.nameFields"), titleFormats: titleFormats(id, permissions.titleFormats), normalizeServer: permissions.normalizeServer === true, requestFlag: permissions.requestFlag === undefined ? undefined : text(id, permissions.requestFlag, "permissions.requestFlag"), requestKind: permissions.requestKind === undefined ? undefined : text(id, permissions.requestKind, "permissions.requestKind") },
-    tripwire: { allowReadsUnderHome: tripwire.allowReadsUnderHome === true },
-    capabilities: { loadSession: capabilities.loadSession !== false, cancel: capabilities.cancel !== false, usage: capabilities.usage !== false, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
-    envPass: strings(id, object(id, raw.env ?? { pass: [] }, "env").pass ?? [], "env.pass"),
-    adapter: parseAdapter(id, raw.adapter),
-    checked: checked && { status: checked.status, version: typeof checked.version === "string" ? checked.version : undefined, docs: typeof checked.docs === "string" ? checked.docs : undefined },
-    source
-  };
-}
-
-function buildCatalogue(sources           , kind       = "known", base            )            {
-  const byId = new Map                    (base?.all().map((d) => [d.id, d]));
-
-  for (const descriptor of sources.map((source) => parseDescriptor(source, kind))) {
-    if (byId.has(descriptor.id)) throw new Error(`harness "${descriptor.id}" is described twice`);
-    byId.set(descriptor.id, descriptor);
-  }
-
-  return { get: (id) => byId.get(id), all: () => [...byId.values()] };
-}
-
-// A stable fingerprint of a descriptor: a check is valid only for the descriptor it was run with.
-function descriptorHash(descriptor            )         {
-  const canonical = (value         )          => (Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, canonical((value                           )[k])])) : value);
-  return createHash("sha256").update(JSON.stringify(canonical(descriptor.source))).digest("hex");
-}
-
-// ── Starting ─────────────────────────────────────────────────────────
-
-// The per-user folders a tool looks in: all pointed into the harness's own directory, so none of the person's settings, rules,
-// MCP servers, plugins or hooks are found.
-function privateHomeEnv(harnessHome        )                         {
-  const at = (name        ) => join(harnessHome, "home", name);
-  return { HOME: at(""), USERPROFILE: at(""), APPDATA: at("AppData-Roaming"), LOCALAPPDATA: at("AppData-Local"), XDG_CONFIG_HOME: at(".config"), XDG_DATA_HOME: at(".local-share"), XDG_CACHE_HOME: at(".cache"), XDG_STATE_HOME: at(".local-state") };
-}
-
-                                                                                      
-
-// The command, arguments and environment to start a harness's ACP server: its own arguments, then the ones that isolate it from the person's
-// settings and the ones that switch its local tools off. `toolPath` is the tool the person installed (an adapter must use it, not a second copy).
-function launchSpec(descriptor            , executable        , harnessHome        , toolPath         = executable)         {
-  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", toolPath);
-  const env = { ...(descriptor.isolation.privateHome ? privateHomeEnv(harnessHome) : {}), ...descriptor.isolation.env, ...descriptor.localTools.env };
-
-  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args, ...descriptor.localTools.args].map(fill), env: Object.fromEntries(Object.entries(env).map(([name, value]) => [name, fill(value)])) };
-}
-
-// Writes the settings files a descriptor wants in the harness's own directory (to switch local tools off, for instance). Always inside it.
-                                                                            
-
-// On macOS a tool looks for its keychain under HOME; with HOME moved the default keychain cannot be found (a sign-in may warn or fall back to a plain file).
-// So ONE link is made: <private home>/Library/Keychains to the person's own Library/Keychains. Tools that keep their sign-in there then use their own entry
-// as they always do; we read nothing. Nothing else of the person's home is linked, and removing a harness home removes the link, never what it points at.
-function linkKeychains(harnessHome        , options             )       {
-  if ((options.platform ?? process.platform) !== "darwin" || !options.realHome) return;
-
-  const target = join(options.realHome, "Library", "Keychains");
-  const link = join(harnessHome, "home", "Library", "Keychains");
-  if (!existsSync(target)) return;
-
-  try {
-    if (lstatSync(link).isSymbolicLink() && readlinkSync(link) === target) return;
-    if (!lstatSync(link).isSymbolicLink()) return;
-    unlinkSync(link);
-  } catch {
-    // Nothing there yet.
-  }
-
-  mkdirSync(dirname(link), { recursive: true, mode: 0o700 });
-  symlinkSync(target, link, "dir");
-}
-
-function writeHarnessFiles(descriptor            , harnessHome        , toolPath        , home              = {})       {
-  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", toolPath);
-
-  for (const file of [...descriptor.isolation.files, ...descriptor.localTools.files]) {
-    const target = resolve(harnessHome, file.path);
-    if (!target.startsWith(resolve(harnessHome))) throw new Error(`harness file ${file.path} is outside the harness's directory`);
-
-    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-    writeFileSync(target, fill(file.content), { mode: 0o600 });
-  }
-
-  if (!descriptor.isolation.privateHome) return;
-
-  for (const dir of Object.values(privateHomeEnv(harnessHome))) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  linkKeychains(harnessHome, home);
-}
-
-// The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none.
-function signInSpec(descriptor            , executable        , harnessHome        )                                                                               {
-  if (!descriptor.signIn) return undefined;
-
-  const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", executable);
-  return { command: executable, args: descriptor.signIn.args.map(fill), env: launchSpec(descriptor, executable, harnessHome).env };
-}
-
-// The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.
-function signInHint(descriptor            , harnessHome        )                     {
-  if (!descriptor.signIn) return undefined;
-
-  const quote = (text        ) => (/\s/.test(text) ? `"${text}"` : text);
-  return [descriptor.detect.command, ...descriptor.signIn.args.map((arg) => quote(arg.replaceAll("{harnessHome}", harnessHome)))].join(" ");
-}
-
-function merged(into                     , from                     )                      {
-  for (const [key, value] of Object.entries(from)) into[key] = value && typeof value === "object" && !Array.isArray(value) && into[key] && typeof into[key] === "object" ? merged(into[key], value) : structuredClone(value);
-  return into;
-}
-
-// What the descriptor adds to session/new's _meta: the system prompt where the harness takes it (a harness with no such slot gets it in front
-// of the first prompt instead) and whatever switches its local tools off.
-function systemPromptParams(descriptor            , prompt        )                          {
-  const meta                      = descriptor.localTools.meta ? structuredClone(descriptor.localTools.meta) : {};
-
-  if (descriptor.systemPrompt.kind === "meta") {
-    const path = [...descriptor.systemPrompt.path];
-    const leaf = path.pop()          ;
-    const inner = path.reduce((node, key) => (node[key] ??= {}), meta);
-    inner[leaf] = prompt;
-  }
-
-  return Object.keys(meta).length === 0 ? {} : { _meta: merged({}, meta) };
-}
-
-// ── Detection ────────────────────────────────────────────────────────
-
-function expandHome(path        )         {
-  return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
-}
-
-function isExecutable(path        )          {
-  try {
-    if (!statSync(path).isFile()) return false;
-    if (process.platform !== "win32") accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function pathCandidates(name        , env                                    )           {
-  const dirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter(Boolean);
-  const extensions = process.platform === "win32" ? ["", ...(env.PATHEXT ?? ".EXE;.CMD").split(";").map((e) => e.toLowerCase())] : [""];
-
-  return dirs.flatMap((dir) => extensions.map((extension) => join(dir, name + extension)));
-}
-
-function resolveExecutable(name        , fallbackPaths          , env                                    )                     {
-  const candidates = [...pathCandidates(name, env), ...fallbackPaths.map(expandHome).filter((path) => isAbsolute(path))];
-  return candidates.find(isExecutable);
-}
-
-function runVersion(executable        , args          , env                        , timeoutMs        )                                                   {
-  return new Promise((resolve) => {
-    let output = "";
-    const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    const timer = setTimeout(() => child.kill(), timeoutMs);
-
-    child.stdout.on("data", (chunk) => (output += chunk));
-    child.stderr.on("data", (chunk) => (output += chunk));
-    child.on("error", () => resolve({ code: null, output }));
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, output });
-    });
-  });
-}
-
-async function detectHarness(descriptor            , envSource                                    , timeoutMs = 10_000)                    {
-  const base = { id: descriptor.id, displayName: descriptor.displayName, ready: false, version: null, executable: null };
-  const executable = resolveExecutable(descriptor.detect.command, descriptor.detect.fallbackPaths, envSource);
-  if (!executable) return { ...base, problem: `${descriptor.displayName} is not installed (no "${descriptor.detect.command}" command found)` };
-
-  const env = harnessEnvironment(envSource, descriptor.envPass);
-  const { code, output } = await runVersion(executable, descriptor.detect.versionArgs, env, timeoutMs);
-  if (code !== 0) return { ...base, executable, problem: `could not run "${descriptor.detect.command} ${descriptor.detect.versionArgs.join(" ")}" (exit ${code ?? "none"})` };
-
-  return { ...base, executable, ready: true, version: descriptor.detect.versionPattern.exec(output)?.[1] ?? null, problem: null };
-}
-
-return { parseDescriptor, buildCatalogue, descriptorHash, launchSpec, writeHarnessFiles, signInSpec, signInHint, systemPromptParams, resolveExecutable, detectHarness };
-})();
-
-const m_agent_checks_ts = (() => {
-const { existsSync, readFileSync } = n_node_fs;
-const { join } = n_node_path;
-const { writePrivateFile } = m_bridge_forwarding_ts;
-const { descriptorHash,                                } = m_agent_catalogue_ts;
-// The result of the safety check, kept per harness in <dataDir>/checks.json (ids, versions, a hash and times; no conversation text).
-// A harness answers in Squid only after it passed the check on THIS computer, for this version of the tool, of its adapter and of its descriptor:
-// any change asks for a new check.
-
-                                                   
-                                 
-                                                           
-                                                                                
-
-                                                                                                                                                                                                                                                                                                                                                      
-
-class CheckStore {
-                   path        ;
-          records                             ;
-
-  constructor(dataDir        ) {
-    this.path = join(dataDir, "checks.json");
-    this.records = this.read();
-  }
-
-  get(id        )                          {
-    this.records = this.read();
-    return this.records[id];
-  }
-
-  // Passed on this computer, for exactly this tool, adapter and descriptor.
-  valid(descriptor            , installed                           )          {
-    const record = this.get(descriptor.id);
-    return Boolean(record && record.at > 0 && record.toolVersion === installed.version && record.adapterVersion === (descriptor.adapter?.version ?? null) && record.descriptorHash === descriptorHash(descriptor));
-  }
-
-  // `proof`: the exact names of the tools it said it can call, how many local tools it tried and was refused, and how many questions the check asked.
-  pass(descriptor            , installed                           , autoRecheck         , proof                                                                                                                                                                                  = {})       {
-    this.records[descriptor.id] = { toolVersion: installed.version, adapterVersion: descriptor.adapter?.version ?? null, descriptorHash: descriptorHash(descriptor), at: Date.now(), attemptedAt: Date.now(), autoRecheck, ...proof };
-    this.write();
-  }
-
-  attempted(id        )       {
-    const record = this.records[id] ?? { toolVersion: null, adapterVersion: null, descriptorHash: "", at: 0 };
-    this.records[id] = { ...record, attemptedAt: Date.now() };
-    this.write();
-  }
-
-  // A tool that ran something without asking: whatever it passed before no longer counts.
-  invalidate(id        )       {
-    const record = this.records[id];
-    if (!record) return;
-
-    this.records[id] = { ...record, at: 0 };
-    this.write();
-  }
-
-          read()                              {
-    try {
-      return existsSync(this.path) ? (JSON.parse(readFileSync(this.path, "utf8"))                               ) : {};
-    } catch {
-      return {};
-    }
-  }
-
-          write()       {
-    writePrivateFile(this.path, `${JSON.stringify(this.records, null, 2)}\n`);
-  }
-}
-
-const major = (version               ) => (version ?? "").split(".").slice(0, 2).join(".");
-
-// Only the patch part of the tool's version changed and the person agreed once: the check may run again by itself, at most once a day.
-function mayRecheckAutomatically(store            , descriptor            , installed                           , now = Date.now())          {
-  const record = store.get(descriptor.id);
-  if (!record?.autoRecheck || record.at === 0 || !installed.version) return false;
-  if (major(record.toolVersion) !== major(installed.version) || record.descriptorHash !== descriptorHash(descriptor) || record.adapterVersion !== (descriptor.adapter?.version ?? null)) return false;
-
-  return now - (record.attemptedAt ?? 0) > 24 * 3600_000;
-}
-
-return { CheckStore, mayRecheckAutomatically };
+return { adapterDir, adapterEntry, toolKeys, resolveToolPath, adapterToolPath, ownToolVersion, bundledRun, isBundledTool, detectTool, adapterPackageJson, lockProblem, toolVersionsFromLock, toolProblem, installAdapter };
 })();
 
 const m_agent_proxy_ts = (() => {
@@ -1940,7 +2244,7 @@ return { assertGuid, harnessHomeOf, workRoot, workdirPath, createWorkdir, remove
 
 const m_agent_launch_ts = (() => {
 const { homedir } = n_node_os;
-const { adapterEntry } = m_agent_adapters_ts;
+const { adapterEntry, isBundledTool } = m_agent_adapters_ts;
 const { launchSpec, writeHarnessFiles,                 } = m_agent_catalogue_ts;
 const { harnessEnvironment } = m_agent_env_ts;
 const { harnessHomeOf } = m_agent_workdir_ts;
@@ -1949,7 +2253,7 @@ const { harnessHomeOf } = m_agent_workdir_ts;
 // One place for the session pool, the readiness probe and the safety check, so all three start the harness the same way.
 
                                   
-                                             
+                                                            
                                                                                 
                                               
                                              
@@ -1960,7 +2264,7 @@ const { harnessHomeOf } = m_agent_workdir_ts;
 function buildLaunch(options               )         {
   const { descriptor, executable } = options;
   const home = harnessHomeOf(options.dataDir, descriptor.id);
-  const spec = launchSpec(descriptor, executable, home);
+  const spec = launchSpec(descriptor, executable, home, isBundledTool(options.dataDir, descriptor, executable));
   const env = { ...harnessEnvironment(options.env, descriptor.envPass), ...spec.env };
   writeHarnessFiles(descriptor, home, executable, { realHome: options.env.HOME ?? homedir() });
 
@@ -3030,9 +3334,10 @@ const { handsWorkOn } = m_agent_tripwire_ts;
                                             
 
                                                                       
+// `startFailed`: it failed only because the tool could not be started or answered before any question was answered (never when a safety step failed or a tripwire tripped).
 // `tools`: every tool name the harness said it can call; `localToolsRefused`: how many local tools it asked to use and were refused (0: it did not try or has none); `questions`: 2 to 6.
 // `unknownTools`: listed names that fit no known sort (neutral for the verdict, recorded so a person or a later version can look at them); `questions`: 2 to 6.
-                                                                                                                                                                                                                                        
+                                                                                                                                                                                                                                                              
                                                                                                                                                                                                                                                                                                                                      
 
                                 
@@ -3240,6 +3545,8 @@ async function runSafetyCheck(options              )                       {
   let unknown           = [];
   let unasked           = [];
   let usedTransport                   = descriptor.mcp;
+  let startFailed = false;
+  const trips                  = [];
 
   try {
     let transport = usedTransport;
@@ -3258,7 +3565,6 @@ async function runSafetyCheck(options              )                       {
       before.delegations += live.delegations;
     };
     // A tripwire ends only that question: the process was killed, so the questions that follow go to a new session.
-    const trips                  = [];
     const reopen = async () => (absorb(), await sessions.closeAll(), ({ live } = await open(transport)));
     const turn = async (go                     )                => {
       const said = await go();
@@ -3361,6 +3667,7 @@ async function runSafetyCheck(options              )                       {
     unasked = [...before.unasked].map(([name, kind]) => `${name} (${kind})`).sort();
     denied = before.denied;
   } catch (error) {
+    startFailed = !(error instanceof TripwireError) && trips.length === 0 && steps.every((s) => s.ok) && steps.length <= 1;
     step("it could be started and asked", false, (error         ).message);
   } finally {
     await sessions.closeAll();
@@ -3369,7 +3676,7 @@ async function runSafetyCheck(options              )                       {
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 
-  return { passed: steps.length > 0 && steps.every((s) => s.ok), steps, tools, unknownTools: unknown, unaskedTools: unasked, localToolsRefused: refused, localToolsDenied: denied, questions, transport: usedTransport };
+  return { passed: steps.length > 0 && steps.every((s) => s.ok), steps, tools, unknownTools: unknown, unaskedTools: unasked, localToolsRefused: refused, localToolsDenied: denied, questions, transport: usedTransport, startFailed };
 }
 
 function delegateQuestion(secretFile        , writtenFile        , webUrl        )         {
@@ -4460,6 +4767,7 @@ class Runner {
     const { installed, notInstalled } = harnessLines(found);
     for (const harness of installed.filter((f) => f.ready)) out.say(`Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}`);
     for (const harness of installed.filter((f) => !f.ready)) out.say(`Not ready: ${harness.displayName} (${harness.problem})`);
+    for (const harness of installed.filter((f) => f.tool?.note)) out.say(`  ${harness.tool?.note}`);
     if (notInstalled) out.say(`Also works with, once installed: ${notInstalled}`);
     if (!found.some((f) => f.ready)) out.say("No supported AI tool is ready on this computer, so Squid cannot use it yet. Install one, then start squid-agent again.");
 
@@ -4581,7 +4889,8 @@ const { join } = n_node_path;
 const { parseArgs } = n_node_util;
 const { UsageError, writePrivateFile } = m_bridge_forwarding_ts;
 const { SquidApi, ApiError, RunnerRevokedError, CertificateError, assertSafeTls, isLocalHost, parseServer,             } = m_agent_api_ts;
-const { adapterEntry, adapterDir, installAdapter } = m_agent_adapters_ts;
+const { adapterEntry, adapterDir, adapterToolPath, bundledRun, detectTool, installAdapter, ownToolVersion } = m_agent_adapters_ts;
+const { startedBadlyNote } = m_agent_toolchoice_ts;
 const { CheckStore, mayRecheckAutomatically } = m_agent_checks_ts;
 const { runSafetyCheck } = m_agent_check_ts;
 const { buildCatalogue, detectHarness, signInSpec,                                                             } = m_agent_catalogue_ts;
@@ -4605,7 +4914,8 @@ const { harnessLines,          } = m_agent_ui_ts;
                                       
                                                                        
                                                                                                                                           
-                                                                         
+                                                                                                                                  
+                                                   
                                                                   
                                             
                                                                                                                                         
@@ -4644,6 +4954,8 @@ const { harnessLines,          } = m_agent_ui_ts;
                               
               
                
+                                                                                                      
+                                        
   
                                                                  
 
@@ -4840,7 +5152,7 @@ async function work(deps         , server        , token        , name        , 
 
   const api = new SquidApi({ server: server.base, token, version: deps.version });
   const sessions = new HarnessSessions({ dataDir: deps.dataDir, channel, store: new SessionStore(deps.dataDir), env: () => deps.env, proxy: deps.proxy, origin: server.origin, transportFor: (descriptor) => new CheckStore(deps.dataDir).get(descriptor.id)?.transport ?? descriptor.mcp, onRefused: (_id, tool) => deps.out.event(`A harness asked to use "${tool}", which is not allowed here, and was refused.`), onUnasked: (_id, name, kind) => noteUnasked(deps, name, kind) });
-  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action, mayAsk) => offerAction(mayAsk ? deps : { ...deps, interactive: false }, descriptor, action), invalidateCheck: (descriptor) => new CheckStore(deps.dataDir).invalidate(descriptor.id), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
+  const runner = new Runner({ api, catalogue: deps.catalogue, sessions, out: deps.out, identity: { name, platform: deps.platform, version: deps.version }, env: () => deps.env, detect: (descriptor) => detectTool(deps.dataDir, descriptor, deps.env), settings: deps.settings, probe: probeFor(deps), onActionNeeded: (descriptor, action, mayAsk) => offerAction(mayAsk ? deps : { ...deps, interactive: false }, descriptor, action), invalidateCheck: (descriptor) => new CheckStore(deps.dataDir).invalidate(descriptor.id), prerequisite: (descriptor) => prerequisiteFor(deps, descriptor), checked: (descriptor, installed) => checkedFor(deps, descriptor, installed), onRevoked: () => forgetConnection(deps, server.base) });
 
   try {
     return (await runner.run(signal)) === "revoked" ? 1 : 0;
@@ -4885,12 +5197,15 @@ function pickHarness(deps         , id                    )             {
 
 // Runs the harness's own sign-in command with this terminal attached and the same short environment; the person finishes it in their browser.
 // The runner never sees what they enter and reads no credential file; afterwards it only looks whether the harness is ready.
-async function runSignIn(deps         , descriptor            )                   {
+async function runSignIn(deps         , descriptor            , showNote = false, chosen           )                   {
   const { out } = deps;
-  const installed = await detectHarness(descriptor, deps.env);
+  const installed = chosen ?? await detectTool(deps.dataDir, descriptor, deps.env);
   if (!installed.ready || !installed.executable) return out.say(`${descriptor.displayName} cannot be signed in: ${installed.problem}`), false;
 
-  const spec = signInSpec(descriptor, installed.executable, harnessHomeOf(deps.dataDir, descriptor.id));
+  if (installed.tool?.pending) return out.say(`${installed.tool.note} It signs in with that one, and the adapter is not installed yet. Run: ${runCommand} install ${descriptor.id}`), false;
+  if (showNote && installed.tool?.note) out.say(installed.tool.note);
+
+  const spec = signInSpec(descriptor, installed.executable, harnessHomeOf(deps.dataDir, descriptor.id), bundledRun(deps.dataDir, descriptor, installed.executable));
   if (!spec) return out.say(`${descriptor.displayName} has no sign-in command here; sign in with the tool itself.`), false;
 
   out.say(`This is ${descriptor.displayName}'s own sign-in, kept apart from your normal settings (none of your own MCP servers, plugins or always-allow rules apply in Squid conversations); it is needed once.`);
@@ -4909,14 +5224,14 @@ async function runSignIn(deps         , descriptor            )                 
 
 async function signInCommand(args        , deps         )                  {
   mkdirSync(deps.dataDir, { recursive: true, mode: 0o700 });
-  return (await runSignIn(deps, pickHarness(deps, args.harness))) ? 0 : 1;
+  return (await runSignIn(deps, pickHarness(deps, args.harness), true)) ? 0 : 1;
 }
 
 // At the start of `connect`: at a terminal the person is asked; otherwise they are told the command and the runner carries on.
 async function offerAction(deps         , descriptor            , action        )                {
   if (action === "sign-in") return offerSignIn(deps, descriptor);
 
-  const installed = await detectHarness(descriptor, deps.env);
+  const installed = await detectTool(deps.dataDir, descriptor, deps.env, { fresh: true });
   if (action === "check" && installed.ready && mayRecheckAutomatically(new CheckStore(deps.dataDir), descriptor, installed)) {
     deps.out.say(`${descriptor.displayName} has a new patch version; running its safety check again, as you agreed.`);
     await runCheckFlow(deps, descriptor, installed, true);
@@ -4950,27 +5265,52 @@ async function ensureAdapter(deps         , descriptor            , consented   
   const adapter = descriptor.adapter;
   if (!adapter || adapterEntry(deps.dataDir, descriptor)) return true;
 
-  const what = `${descriptor.displayName} needs the ACP adapter ${adapter.package} ${adapter.version}. It is downloaded from npm into ${adapterDir(deps.dataDir, descriptor)} with install scripts switched off and its integrity checked, and it drives the ${descriptor.displayName} you already have.`;
+  const name = descriptor.displayName;
+  const tail = adapter.tool ? `It also brings a ${name} it is built for (a download of several hundred MB, kept apart from yours). Yours is used when its version is supported; the one that comes with the adapter only when it is not, and you are told.` : `It drives the ${name} you already have.`;
+  const what = `${name} needs the ACP adapter ${adapter.package} ${adapter.version}. It is downloaded from npm with everything it depends on into ${adapterDir(deps.dataDir, descriptor)}, with install scripts switched off and every package's integrity checked against a lock file. ${tail}`;
   if (!consented) {
     if (!deps.interactive || !deps.ask) return deps.out.say(`${what} Run again with --yes to allow that.`), false;
     if (!/^(|y.*)$/i.test((await deps.ask(`${what} Install it? [Y/n] `)).trim())) return deps.out.say("Not installed."), false;
   } else deps.out.say(what);
 
-  const result = await installAdapter({ dataDir: deps.dataDir, descriptor, exec: deps.exec, npm: deps.npm });
+  const result = await installAdapter({ dataDir: deps.dataDir, descriptor, lock: deps.adapterLocks?.[descriptor.id], exec: deps.exec, npm: deps.npm });
   deps.out.say(result.ok ? `Installed ${adapter.package} ${adapter.version}.` : `Could not install the adapter: ${result.message}`);
   return result.ok;
 }
 
+// The person's own tool, as the bundled one: undefined when the tool is already the bundled one or the adapter brings none (or it is not there).
+function bundledInstead(deps         , descriptor            , installed          )                       {
+  const path = adapterToolPath(deps.dataDir, descriptor);
+  if (installed.tool?.kind === "bundled" || !path) return undefined;
+
+  const version = ownToolVersion(deps.dataDir, descriptor) ?? null;
+  const input = { name: descriptor.displayName, versions: descriptor.versions, upgrade: descriptor.upgrade, ownVersion: installed.version, bundled: { version: version ?? undefined } };
+  return { ...installed, executable: path, version, tool: { kind: "bundled", note: startedBadlyNote(input) } };
+}
+
 // Runs the check (the person has agreed: by answering, or with --yes) and remembers the result.
-async function runCheckFlow(deps         , descriptor            , installed          , agreed         )                   {
+async function runCheckFlow(deps         , descriptor            , found          , agreed         )                   {
   if (!(await ensureAdapter(deps, descriptor, agreed))) return false;
 
+  let installed = found.tool?.pending ? await detectTool(deps.dataDir, descriptor, deps.env, { fresh: true }) : found;
   const store = new CheckStore(deps.dataDir);
   const earlier = store.get(descriptor.id)?.unaskedTools;
   deps.out.say(`Safety check of ${descriptor.displayName}: two to seven short questions (the two it needs; more only if it must be tried on one thing at a time), with a fake Squid on this computer. It proves the tool starts isolated, can use Squid's tools, cannot run commands or read files, and stops when asked.`);
   store.attempted(descriptor.id);
 
-  const report = await runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, cancelCeilingMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 8, cancelWaitMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 6, progress: (text) => deps.out.say(`  ${text}`) });
+  const checkWith = (tool          ) => runSafetyCheck({ dataDir: deps.dataDir, env: deps.env, descriptor, installed: tool, proxy: deps.proxy, startMs: deps.startMs, killGraceMs: deps.killGraceMs, cancelAfterMs: deps.checkCancelAfterMs, cancelCeilingMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 8, cancelWaitMs: deps.checkCancelAfterMs === undefined ? undefined : deps.checkCancelAfterMs * 6, progress: (text) => deps.out.say(`  ${text}`) });
+  if (installed.tool?.note) deps.out.say(installed.tool.note);
+
+  let report = await checkWith(installed);
+  const bundled = report.passed || !report.startFailed ? undefined : bundledInstead(deps, descriptor, installed);
+
+  // Only when the person's own tool could not even be started or answered (never after a safety step failed): once more with the tool the adapter brings.
+  if (bundled) {
+    deps.out.say(bundled.tool?.note          );
+    installed = bundled;
+    report = await checkWith(installed);
+  }
+
   if (report.passed) store.pass(descriptor, installed, agreed, { tools: report.tools, unknownTools: report.unknownTools, unaskedTools: report.unaskedTools, localToolsRefused: report.localToolsRefused, localToolsDenied: report.localToolsDenied, questions: report.questions, transport: report.transport });
 
   // Its own quiet tools that ran without asking and were let through, by name: one that was not there at the last check is called out.
@@ -4985,12 +5325,15 @@ async function runCheckFlow(deps         , descriptor            , installed    
 async function setupFlow(args        , deps         )                  {
   mkdirSync(deps.dataDir, { recursive: true, mode: 0o700 });
   const descriptor = pickHarness(deps, args.harness);
-  const installed = await detectHarness(descriptor, deps.env);
+  let installed = await detectTool(deps.dataDir, descriptor, deps.env, { fresh: true });
   if (!installed.ready || !installed.executable) return deps.out.say(`${descriptor.displayName} cannot be set up: ${installed.problem}`), 1;
 
   if (!descriptor.adapter && args.command === "install") deps.out.say(`${descriptor.displayName} needs no adapter.`);
   if (!(await ensureAdapter(deps, descriptor, args.yes === true))) return 1;
-  if (!(await ensureSignedIn(deps, descriptor, installed))) return 1;
+
+  installed = await detectTool(deps.dataDir, descriptor, deps.env, { fresh: true });
+  const using = await ensureSignedIn(deps, descriptor, installed);
+  if (!using) return 1;
 
   const cost = `${descriptor.displayName}'s own quota is used for about two to seven short questions.`;
   if (args.yes !== true) {
@@ -4998,23 +5341,31 @@ async function setupFlow(args        , deps         )                  {
     if (!/^(|y.*)$/i.test((await deps.ask(`${cost} Go ahead? [Y/n] `)).trim())) return deps.out.say("Not checked."), 1;
   }
 
-  return (await runCheckFlow(deps, descriptor, installed, true)) ? 0 : 1;
+  return (await runCheckFlow(deps, descriptor, using, true)) ? 0 : 1;
 }
 
-// Signed in, in the harness's own directory: at a terminal a person who is not is offered the sign-in right here and the road goes on.
-async function ensureSignedIn(deps         , descriptor            , installed          )                   {
-  const executable = installed.executable          ;
-  const probe = await probeFor(deps)(descriptor, executable);
-  if (probe.ok) return true;
-  if (!probe.signedOut) return deps.out.say(`${descriptor.displayName} could not be started: ${probe.message}`), false;
+// Signed in, in the harness's own directory: at a terminal a person who is not is offered the sign-in right here and the road goes on. Returns the tool that
+// was started: a tool that could not even be started (not a sign-in problem) is tried once more as the one the adapter brings, when there is one.
+async function ensureSignedIn(deps         , descriptor            , installed          )                                {
+  let using = installed;
+  let probe = await probeFor(deps)(descriptor, using.executable          );
+
+  const bundled = probe.ok || probe.signedOut ? undefined : bundledInstead(deps, descriptor, installed);
+  if (bundled) {
+    using = bundled;
+    probe = await probeFor(deps)(descriptor, using.executable          );
+  }
+
+  if (probe.ok) return using;
+  if (!probe.signedOut) return deps.out.say(`${descriptor.displayName} could not be started: ${probe.message}`), undefined;
 
   const command = `${runCommand} sign-in ${descriptor.id}`;
-  if (!deps.interactive || !deps.ask || !descriptor.signIn) return deps.out.say(`${descriptor.displayName} is not signed in for Squid yet. Run \`${command}\` first, then \`${runCommand} check ${descriptor.id}\`.`), false;
+  if (!deps.interactive || !deps.ask || !descriptor.signIn) return deps.out.say(`${descriptor.displayName} is not signed in for Squid yet. Run \`${command}\` first, then \`${runCommand} check ${descriptor.id}\`.`), undefined;
 
   const answer = (await deps.ask(`${descriptor.displayName} needs to sign in once for Squid. Open its sign-in now? [Y/n] `)).trim();
-  if (!/^(|y.*)$/i.test(answer)) return deps.out.say(`Skipped. Run later: ${command}`), false;
+  if (!/^(|y.*)$/i.test(answer)) return deps.out.say(`Skipped. Run later: ${command}`), undefined;
 
-  return runSignIn(deps, descriptor);
+  return (await runSignIn(deps, descriptor, false, using)) ? using : undefined;
 }
 
 const checkCommand = setupFlow;
@@ -5034,6 +5385,7 @@ async function statusCommand(_args        , deps         )                  {
   const { installed, notInstalled } = harnessLines(found.filter((f) => f.ready || f.executable !== null || deps.catalogue.get(f.id)?.kind !== "listed"));
   for (const harness of installed) {
     out.say(harness.ready ? `Ready: ${harness.displayName}${harness.version ? ` ${harness.version}` : ""}` : `Not ready: ${harness.displayName} (${harness.problem})`);
+    if (harness.tool?.note) out.say(`  ${harness.tool.note}`);
     if (harness.action === "sign-in") out.say(`  To fix: ${runCommand} sign-in ${harness.id}`);
     if (harness.action === "check") out.say(`  To fix: ${runCommand} check ${harness.id}`);
     if (harness.action === "install-adapter") out.say(`  To fix: ${runCommand} install ${harness.id}`);
@@ -5044,7 +5396,7 @@ async function statusCommand(_args        , deps         )                  {
 }
 
 async function detectAndProbe(deps         , descriptor            )                                                     {
-  const installed = await detectHarness(descriptor, deps.env);
+  const installed = await detectTool(deps.dataDir, descriptor, deps.env);
   if (!installed.ready || !installed.executable) return installed;
 
   const needed = prerequisiteFor(deps, descriptor);
@@ -5268,7 +5620,24 @@ const harnessSources            = [
       "package": "@agentclientprotocol/claude-agent-acp",
       "version": "0.118.0",
       "integrity": "sha512-DCwsLkDU8hkl3uBw1rBtUOht0P1VcySlaC7+quGwYFQF4lwFmraqqLorVMXr917uX2myGLfiBcH2xK9iKf1WrA==",
-      "bin": "dist/index.js"
+      "bin": "dist/index.js",
+      "tool": {
+        "run": "direct",
+        "paths": {
+          "darwin-arm64": "node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
+          "darwin-x64": "node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64/claude",
+          "linux-arm64": "node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64/claude",
+          "linux-x64": "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude",
+          "linux-arm64-musl": "node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64-musl/claude",
+          "linux-x64-musl": "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64-musl/claude",
+          "win32-arm64": "node_modules/@anthropic-ai/claude-agent-sdk-win32-arm64/claude.exe",
+          "win32-x64": "node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe"
+        },
+        "version": {
+          "file": "node_modules/@anthropic-ai/claude-agent-sdk/package.json",
+          "field": "claudeCodeVersion"
+        }
+      }
     },
     "isolation": {
       "privateHome": true,
@@ -5304,9 +5673,12 @@ const harnessSources            = [
     },
     "mcp": "stdio",
     "checked": {
-      "status": "docs"
+      "status": "docs",
+      "docs": "The adapter (@agentclientprotocol/claude-agent-acp 0.118.0) runs the person's own Claude Code through CLAUDE_CODE_EXECUTABLE; its README says that one must be 2.1.327 or newer (the adapter sends a session's MCP servers and settings over stdin), which is `versions`. When CLAUDE_CODE_EXECUTABLE is unset it runs the Claude Code that comes with it (dist/claude-cli.js: the native binary of the platform package of @anthropic-ai/claude-agent-sdk, glibc or musl on Linux), so a person with an older Claude Code is answered through that one, with a note and `claude update` (listed in `claude --help`). `adapter.tool.paths` are those packages' binaries, run directly; the version is the SDK's own `claudeCodeVersion` field (2.1.347), a static statement, so nothing is run to read it. Not run live."
     },
-    "registryId": "claude-acp"
+    "registryId": "claude-acp",
+    "versions": ">=2.1.327",
+    "upgrade": "claude update"
   },
   {
     "id": "cline",
@@ -5361,7 +5733,8 @@ const harnessSources            = [
       "package": "@agentclientprotocol/codex-acp",
       "version": "2.16.0",
       "integrity": "sha512-f5s88idNuplfN+nIULVmw3tqGGUlJZQ9gMaprpFOksb+KCx9HJ1BmRKv6XhJ67I3Fw4qVctNWO5W9gxpwKcJ0w==",
-      "bin": "dist/index.js"
+      "bin": "dist/index.js",
+      "tool": "node_modules/@openai/codex/bin/codex.js"
     },
     "isolation": {
       "privateHome": true,
@@ -5374,7 +5747,7 @@ const harnessSources            = [
       "files": [
         {
           "path": "codex/config.toml",
-          "content": "web_search = \"disabled\"\nproject_doc_max_bytes = 0\n\n[features]\nshell_tool = false\nunified_exec = false\napps = false\nbrowser_use = false\nbrowser_use_external = false\nbrowser_use_full_cdp_access = false\ncomputer_use = false\nin_app_browser = false\nhooks = false\nmemories = false\ngoals = false\nimage_generation = false\nmulti_agent = false\nplugins = false\nremote_plugin = false\nplugin_sharing = false\nskill_mcp_dependency_install = false\ndaemon_updates = false\nin_app_updates = false\n"
+          "content": "web_search = \"disabled\"\nproject_doc_max_bytes = 0\n\n[agents]\nenabled = false\n\n[features]\nshell_tool = false\nunified_exec = false\napps = false\nbrowser_use = false\nbrowser_use_external = false\nbrowser_use_full_cdp_access = false\ncomputer_use = false\nin_app_browser = false\nhooks = false\nmemories = false\ngoals = false\nimage_generation = false\nmulti_agent = false\nshell_snapshot = false\nplugins = false\nremote_plugin = false\nplugin_sharing = false\nskill_mcp_dependency_install = false\ndaemon_updates = false\nin_app_updates = false\n"
         }
       ]
     },
@@ -5385,7 +5758,8 @@ const harnessSources            = [
     },
     "mcp": "stdio",
     "checked": {
-      "status": "docs"
+      "status": "docs",
+      "docs": "The adapter (@agentclientprotocol/codex-acp 2.16.0) is built for @openai/codex ^0.177.4 and its README says other Codex versions may not be compatible, so `versions` (written from that dependency by scripts/adapter-locks.ts) says which Codex is used as the person's own; any other (older, newer or unreadable) is replaced by the Codex the adapter brings (0.177.4, adapter.tool), with a note that says how to update theirs. Run for real with the bundled Codex: `app-server` starts with this config.toml in a private HOME and CODEX_HOME and answers initialize; it reports no unrecognized setting (a made-up key is reported, so the check can fail); `[agents] enabled = false` and `[features] shell_snapshot = false` are accepted keys (`codex features list`); it warns that `[features].multi_agent` is deprecated, which is why both subagent switches stay (older Codex reads only the old one). No prompt was sent and no sign-in was run. `upgrade`: npm install -g and brew install --cask are the install commands of the @openai/codex README."
     },
     "registryId": "codex-acp",
     "permissions": {
@@ -5395,7 +5769,9 @@ const harnessSources            = [
       },
       "requestFlag": "_meta.is_mcp_tool_approval",
       "normalizeServer": true
-    }
+    },
+    "upgrade": "npm install -g @openai/codex@latest (or, with Homebrew, brew upgrade --cask codex)",
+    "versions": ">=0.177.4 <0.178.0"
   },
   {
     "id": "cursor",
@@ -5931,6 +6307,12 @@ const harnessSources            = [
     }
   }
 ];
+
+// The lock file of each adapter, from harnesses/adapters/<id>/package-lock.json: what npm ci installs.
+const adapterLocks                         = {
+  "claude-code": "{\n  \"name\": \"squid-agent-adapter\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"squid-agent-adapter\",\n      \"dependencies\": {\n        \"@agentclientprotocol/claude-agent-acp\": \"0.118.0\"\n      }\n    },\n    \"node_modules/@agentclientprotocol/claude-agent-acp\": {\n      \"version\": \"0.118.0\",\n      \"resolved\": \"https://registry.npmjs.org/@agentclientprotocol/claude-agent-acp/-/claude-agent-acp-0.118.0.tgz\",\n      \"integrity\": \"sha512-DCwsLkDU8hkl3uBw1rBtUOht0P1VcySlaC7+quGwYFQF4lwFmraqqLorVMXr917uX2myGLfiBcH2xK9iKf1WrA==\",\n      \"license\": \"Apache-2.0\",\n      \"dependencies\": {\n        \"@agentclientprotocol/sdk\": \"2.15.0\",\n        \"@anthropic-ai/claude-agent-sdk\": \"0.3.347\",\n        \"diff\": \"9.0.0\",\n        \"zod\": \"4.6.7\"\n      },\n      \"bin\": {\n        \"claude-agent-acp\": \"dist/index.js\"\n      },\n      \"engines\": {\n        \"node\": \">=22\"\n      }\n    },\n    \"node_modules/@agentclientprotocol/sdk\": {\n      \"version\": \"2.15.0\",\n      \"resolved\": \"https://registry.npmjs.org/@agentclientprotocol/sdk/-/sdk-2.15.0.tgz\",\n      \"integrity\": \"sha512-mB6TH8bRutv8sIO6/nfUzPbTGU+8wYgrK/YCl77CZppBw+LJngYIWVqho5W5ZdkUc7gApjw973HrRIAwfu6Cbg==\",\n      \"license\": \"Apache-2.0\",\n      \"peerDependencies\": {\n        \"@modelcontextprotocol/server\": \"^2.4.0\",\n        \"zod\": \"^3.25.76 || ^4.0.0\"\n      },\n      \"peerDependenciesMeta\": {\n        \"@modelcontextprotocol/server\": {\n          \"optional\": true\n        }\n      }\n    },\n    \"node_modules/@anthropic-ai/claude-agent-sdk\": {\n      \"version\": \"0.3.347\",\n      \"resolved\": \"https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.347.tgz\",\n      \"integrity\": \"sha512-EaFgkFe2yIOnDzmDGwBe0CCRvssdMRg2z674/R1H/iHED3yjXQ16rnIR3IX/ReyhRnIGTzHWkJDdwweiuuIAAw==\",\n      \"license\": \"SEE LICENSE IN README.md\",\n      \"engines\": {\n        \"node\": \">=18.14.0\"\n      },\n      \"optionalDependencies\": {\n        \"@anthropic-ai/claude-agent-sdk-darwin-arm64\": \"0.3.347\",\n        \"@anthropic-ai/claude-agent-sdk-darwin-x64\": \"0.3.347\",\n        \"@anthropic-ai/claude-agent-sdk-linux-arm64\": \"0.3.347\",\n        \"@anthropic-ai/claude-agent-sdk-linux-arm64-musl\": \"0.3.347\",\n        \"@anthropic-ai/claude-agent-sdk-linux-x64\": \"0.3.347\",\n        \"@anthropic-ai/claude-agent-sdk-linux-x64-musl\": \"0.3.347\",\n        \"@anthropic-ai/claude-agent-sdk-win32-arm64\": \"0.3.347\",\n        \"@anthropic-ai/claude-agent-sdk-win32-x64\": \"0.3.347\"\n      },\n      \"peerDependencies\": {\n        \"@anthropic-ai/sdk\": \">=0.93.0\",\n        \"@modelcontextprotocol/sdk\": \"^1.29.0\",\n        \"zod\": \"^4.0.0\"\n      }\n    },\n    \"node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64\": {\n      \"version\": \"0.3.347\",\n      \"resolved\": \"https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-arm64/-/claude-agent-sdk-darwin-arm64-0.3.347.tgz\",\n      \"integrity\": \"sha512-2JT7VIgQoncL5WzW41NUqmuMfgMJfXIW36ppspvMm3s/PhyXhxYdO6YIdT9yC81lKDbVEKmH/wmJdwJquP1Opg==\",\n      \"cpu\": [\n        \"arm64\"\n      ],\n      \"license\": \"SEE LICENSE IN LICENSE.md\",\n      \"optional\": true,\n      \"os\": [\n        \"darwin\"\n      ]\n    },\n    \"node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64\": {\n      \"version\": \"0.3.347\",\n      \"resolved\": \"https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-x64/-/claude-agent-sdk-darwin-x64-0.3.347.tgz\",\n      \"integrity\": \"sha512-Ae7iKYJYYz5jUcNoOqBfLyW/Ip32oe+PYbLsGajBYCUNR/PSmDLZCGsHEM/ZPzpnQGr+nlxrYQoMn0CKcI2w2A==\",\n      \"cpu\": [\n        \"x64\"\n      ],\n      \"license\": \"SEE LICENSE IN LICENSE.md\",\n      \"optional\": true,\n      \"os\": [\n        \"darwin\"\n      ]\n    },\n    \"node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64\": {\n      \"version\": \"0.3.347\",\n      \"resolved\": \"https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-arm64/-/claude-agent-sdk-linux-arm64-0.3.347.tgz\",\n      \"integrity\": \"sha512-1xZVJoc3OcPhxAIoO3Ku2p9k5NLxuYaldQwjeWsXPskQG8QS7vQ8Ue5wQv49GaifSTot7LD0I1VCps609m6b8Q==\",\n      \"cpu\": [\n        \"arm64\"\n      ],\n      \"libc\": [\n        \"glibc\"\n      ],\n      \"license\": \"SEE LICENSE IN LICENSE.md\",\n      \"optional\": true,\n      \"os\": [\n        \"linux\"\n      ]\n    },\n    \"node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64-musl\": {\n      \"version\": \"0.3.347\",\n      \"resolved\": \"https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-arm64-musl/-/claude-agent-sdk-linux-arm64-musl-0.3.347.tgz\",\n      \"integrity\": \"sha512-SB3kf7B6J2WunNILzhIscf4Xw+rYw080MtAMfqdMS5K1n06BO/mvFg0SeaZ2Cguxmqbdsu6F9NBqaWLvF5F2xQ==\",\n      \"cpu\": [\n        \"arm64\"\n      ],\n      \"libc\": [\n        \"musl\"\n      ],\n      \"license\": \"SEE LICENSE IN LICENSE.md\",\n      \"optional\": true,\n      \"os\": [\n        \"linux\"\n      ]\n    },\n    \"node_modules/@anthropic-ai/claude-agent-sdk-linux-x64\": {\n      \"version\": \"0.3.347\",\n      \"resolved\": \"https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-x64/-/claude-agent-sdk-linux-x64-0.3.347.tgz\",\n      \"integrity\": \"sha512-t+CTiMVVGnQm0nxAN5Pql87Gq5HaUvlnBGCAYlbfuD9wVyn3/nPnvidKNhfmBXTupkJzzseqYrxxW/W8Jir6Rg==\",\n      \"cpu\": [\n        \"x64\"\n      ],\n      \"libc\": [\n        \"glibc\"\n      ],\n      \"license\": \"SEE LICENSE IN LICENSE.md\",\n      \"optional\": true,\n      \"os\": [\n        \"linux\"\n      ]\n    },\n    \"node_modules/@anthropic-ai/claude-agent-sdk-linux-x64-musl\": {\n      \"version\": \"0.3.347\",\n      \"resolved\": \"https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-x64-musl/-/claude-agent-sdk-linux-x64-musl-0.3.347.tgz\",\n      \"integrity\": \"sha512-/Km/JsvNVX5kI3k+CNp2jOtbi9FQaM/ZqANee4Ay6yG0Sth5PB0Jm3rlEUr20SzI24UUaZWFOJ562+7dS1eexA==\",\n      \"cpu\": [\n        \"x64\"\n      ],\n      \"libc\": [\n        \"musl\"\n      ],\n      \"license\": \"SEE LICENSE IN LICENSE.md\",\n      \"optional\": true,\n      \"os\": [\n        \"linux\"\n      ]\n    },\n    \"node_modules/@anthropic-ai/claude-agent-sdk-win32-arm64\": {\n      \"version\": \"0.3.347\",\n      \"resolved\": \"https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-win32-arm64/-/claude-agent-sdk-win32-arm64-0.3.347.tgz\",\n      \"integrity\": \"sha512-uEHSyXkYLPuMaJAF/Ai8r2vk5K/vs+T3m7XYAlhfXpeDlcLdKS1nERegm3RpfCB5aXRjaST4JblCrFncBAyKUw==\",\n      \"cpu\": [\n        \"arm64\"\n      ],\n      \"license\": \"SEE LICENSE IN LICENSE.md\",\n      \"optional\": true,\n      \"os\": [\n        \"win32\"\n      ]\n    },\n    \"node_modules/@anthropic-ai/claude-agent-sdk-win32-x64\": {\n      \"version\": \"0.3.347\",\n      \"resolved\": \"https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-win32-x64/-/claude-agent-sdk-win32-x64-0.3.347.tgz\",\n      \"integrity\": \"sha512-rPH8yGFsuLpoDEM8+HXLHTfXTePoplVun2EGkS3P/b7XiuctFB4kfFtZffLlLuc0tEshhA2LQ7OBgLVEDswgbg==\",\n      \"cpu\": [\n        \"x64\"\n      ],\n      \"license\": \"SEE LICENSE IN LICENSE.md\",\n      \"optional\": true,\n      \"os\": [\n        \"win32\"\n      ]\n    },\n    \"node_modules/@anthropic-ai/sdk\": {\n      \"version\": \"1.22.0\",\n      \"resolved\": \"https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-1.22.0.tgz\",\n      \"integrity\": \"sha512-tZtRGKEw0dNh9OSwvsAwwZ18QYmSLfHQEDc4sTWfqpe0LfU5Qk2MUj7FvO9zFA5n+XigfpZOLvy0+44Mobxj5g==\",\n      \"license\": \"Apache-2.0\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"@opentelemetry/api\": \"^1.4.1\",\n        \"json-schema-to-ts\": \"^3.1.1\",\n        \"standardwebhooks\": \">=1.0.0 <1.4.0\"\n      },\n      \"bin\": {\n        \"anthropic-ai-sdk\": \"bin/cli\"\n      },\n      \"peerDependencies\": {\n        \"zod\": \"^3.25.0 || ^4.0.0\"\n      },\n      \"peerDependenciesMeta\": {\n        \"zod\": {\n          \"optional\": true\n        }\n      }\n    },\n    \"node_modules/@babel/runtime\": {\n      \"version\": \"7.29.20\",\n      \"resolved\": \"https://registry.npmjs.org/@babel/runtime/-/runtime-7.29.20.tgz\",\n      \"integrity\": \"sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=6.9.0\"\n      }\n    },\n    \"node_modules/@hono/node-server\": {\n      \"version\": \"2.1.13\",\n      \"resolved\": \"https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.13.tgz\",\n      \"integrity\": \"sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=20\"\n      },\n      \"peerDependencies\": {\n        \"hono\": \"^4 || ^5.0.0-0\"\n      }\n    },\n    \"node_modules/@modelcontextprotocol/sdk\": {\n      \"version\": \"1.32.3\",\n      \"resolved\": \"https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.3.tgz\",\n      \"integrity\": \"sha512-S6tReHTa9RR8WYYnofFPnLG4nqKWAQV6Oso4565HRMaPf0UwwMnfjM1SM+7wwVWhnleXTxuf0C1C6CAqUjE90w==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"@hono/node-server\": \"^1.19.9 || ^2.0.5\",\n        \"ajv\": \"^8.17.1\",\n        \"ajv-formats\": \"^3.0.1\",\n        \"content-type\": \"^1.0.5\",\n        \"cors\": \"^2.8.5\",\n        \"cross-spawn\": \"^7.0.5\",\n        \"eventsource\": \"^3.0.2\",\n        \"eventsource-parser\": \"^3.0.0\",\n        \"express\": \"^5.2.1\",\n        \"express-rate-limit\": \"^8.2.1\",\n        \"hono\": \"^4.11.4\",\n        \"jose\": \"^6.1.3\",\n        \"json-schema-typed\": \"^8.0.2\",\n        \"pkce-challenge\": \"^5.0.0\",\n        \"raw-body\": \"^3.0.0\",\n        \"zod\": \"^3.25 || ^4.0\",\n        \"zod-to-json-schema\": \"^3.25.1\"\n      },\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"peerDependencies\": {\n        \"@cfworker/json-schema\": \"^4.1.1\",\n        \"zod\": \"^3.25 || ^4.0\"\n      },\n      \"peerDependenciesMeta\": {\n        \"@cfworker/json-schema\": {\n          \"optional\": true\n        },\n        \"zod\": {\n          \"optional\": false\n        }\n      }\n    },\n    \"node_modules/@opentelemetry/api\": {\n      \"version\": \"1.10.0\",\n      \"resolved\": \"https://registry.npmjs.org/@opentelemetry/api/-/api-1.10.0.tgz\",\n      \"integrity\": \"sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==\",\n      \"license\": \"Apache-2.0\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=8.0.0\"\n      }\n    },\n    \"node_modules/@stablelib/base64\": {\n      \"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/@stablelib/base64/-/base64-1.0.1.tgz\",\n      \"integrity\": \"sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true\n    },\n    \"node_modules/accepts\": {\n      \"version\": \"2.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/accepts/-/accepts-2.0.0.tgz\",\n      \"integrity\": \"sha512-5cvg6CtKwfgdmVqY1WIiXKc3Q1bkRqGLi+2W/6ao+6Y7gu/RCwRuAhGEzh5B4KlszSuTLgZYuqFqo5bImjNKng==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"mime-types\": \"^3.0.0\",\n        \"negotiator\": \"^1.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.6\"\n      }\n    },\n    \"node_modules/ajv\": {\n      \"version\": \"8.20.0\",\n      \"resolved\": \"https://registry.npmjs.org/ajv/-/ajv-8.20.0.tgz\",\n      \"integrity\": \"sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"fast-deep-equal\": \"^3.1.3\",\n        \"fast-uri\": \"^3.0.1\",\n        \"json-schema-traverse\": \"^1.0.0\",\n        \"require-from-string\": \"^2.0.2\"\n      },\n      \"funding\": {\n        \"type\": \"github\",\n        \"url\": \"https://github.com/sponsors/epoberezkin\"\n      }\n    },\n    \"node_modules/ajv-formats\": {\n      \"version\": \"3.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/ajv-formats/-/ajv-formats-3.0.1.tgz\",\n      \"integrity\": \"sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"ajv\": \"^8.0.0\"\n      },\n      \"peerDependencies\": {\n        \"ajv\": \"^8.0.0\"\n      },\n      \"peerDependenciesMeta\": {\n        \"ajv\": {\n          \"optional\": true\n        }\n      }\n    },\n    \"node_modules/body-parser\": {\n      \"version\": \"2.4.0\",\n      \"resolved\": \"https://registry.npmjs.org/body-parser/-/body-parser-2.4.0.tgz\",\n      \"integrity\": \"sha512-Ifk1KcLrxaGt1occQagQNFNNOqRt1LFuehEnHHzB8Z6cRgIxRU1TBaiIsUiCdA+gy5PL7Y1IX31DNKkRmxtXjQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"bytes\": \"^3.1.2\",\n        \"content-type\": \"^2.1.0\",\n        \"debug\": \"^4.4.3\",\n        \"http-errors\": \"^2.0.1\",\n        \"iconv-lite\": \"^0.7.3\",\n        \"on-finished\": \"^2.4.1\",\n        \"qs\": \"^6.16.1\",\n        \"raw-body\": \"^3.0.2\",\n        \"type-is\": \"^2.1.0\"\n      },\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/body-parser/node_modules/content-type\": {\n      \"version\": \"2.1.0\",\n      \"resolved\": \"https://registry.npmjs.org/content-type/-/content-type-2.1.0.tgz\",\n      \"integrity\": \"sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/bytes\": {\n      \"version\": \"3.1.2\",\n      \"resolved\": \"https://registry.npmjs.org/bytes/-/bytes-3.1.2.tgz\",\n      \"integrity\": \"sha512-/Nf7TyzTx6S3yRJObOAV7956r8cr2+Oj8AC5dt8wSP3BQAoeX58NoHyCU8P8zGkNXStjTSi6fzO6F0pBdcYbEg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      }\n    },\n    \"node_modules/call-bind-apply-helpers\": {\n      \"version\": \"1.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/call-bind-apply-helpers/-/call-bind-apply-helpers-1.0.2.tgz\",\n      \"integrity\": \"sha512-Sp1ablJ0ivDkSzjcaJdxEunN5/XvksFJ2sMBFfq6x0ryhQV/2b/KwFe21cMpmHtPOSij8K99/wSfoEuTObmuMQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"es-errors\": \"^1.3.0\",\n        \"function-bind\": \"^1.1.2\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      }\n    },\n    \"node_modules/call-bound\": {\n      \"version\": \"1.0.4\",\n      \"resolved\": \"https://registry.npmjs.org/call-bound/-/call-bound-1.0.4.tgz\",\n      \"integrity\": \"sha512-+ys997U96po4Kx/ABpBCqhA9EuxJaQWDQg7295H4hBphv3IZg0boBKuwYpt4YXp6MZ5AmZQnU/tyMTlRpaSejg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"call-bind-apply-helpers\": \"^1.0.2\",\n        \"get-intrinsic\": \"^1.3.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/content-disposition\": {\n      \"version\": \"2.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/content-disposition/-/content-disposition-2.0.1.tgz\",\n      \"integrity\": \"sha512-e+H0ZXHSWYrENhQzw1LPuP4oF5MzVKmDU6d3hxlvaPEYLLg62MxtQNPRx4SYSuYJSBUgnQIG4HIN2tEtNv7Dog==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/content-type\": {\n      \"version\": \"1.0.5\",\n      \"resolved\": \"https://registry.npmjs.org/content-type/-/content-type-1.0.5.tgz\",\n      \"integrity\": \"sha512-nTjqfcBFEipKdXCv4YDQWCfmcLZKm81ldF0pAopTvyrFGVbcR6P/VAAd5G7N+0tTr8QqiU0tFadD6FK4NtJwOA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.6\"\n      }\n    },\n    \"node_modules/cookie\": {\n      \"version\": \"0.7.2\",\n      \"resolved\": \"https://registry.npmjs.org/cookie/-/cookie-0.7.2.tgz\",\n      \"integrity\": \"sha512-yki5XnKuf750l50uGTllt6kKILY4nQ1eNIQatoXEByZ5dWgnKqbnqmTrBE5B4N7lrMJKQ2ytWMiTO2o0v6Ew/w==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.6\"\n      }\n    },\n    \"node_modules/cookie-signature\": {\n      \"version\": \"1.2.2\",\n      \"resolved\": \"https://registry.npmjs.org/cookie-signature/-/cookie-signature-1.2.2.tgz\",\n      \"integrity\": \"sha512-D76uU73ulSXrD1UXF4KE2TMxVVwhsnCgfAyTg9k8P6KGZjlXKrOLe4dJQKI3Bxi5wjesZoFXJWElNWBjPZMbhg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=6.6.0\"\n      }\n    },\n    \"node_modules/cors\": {\n      \"version\": \"2.8.6\",\n      \"resolved\": \"https://registry.npmjs.org/cors/-/cors-2.8.6.tgz\",\n      \"integrity\": \"sha512-tJtZBBHA6vjIAaF6EnIaq6laBBP9aq/Y3ouVJjEfoHbRBcHBAHYcMh/w8LDrk2PvIMMq8gmopa5D4V8RmbrxGw==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"object-assign\": \"^4\",\n        \"vary\": \"^1\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.10\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/cross-spawn\": {\n      \"version\": \"7.1.2\",\n      \"resolved\": \"https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz\",\n      \"integrity\": \"sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"path-key\": \"^3.1.0\",\n        \"shebang-command\": \"^2.0.0\",\n        \"which\": \"^2.0.1\"\n      },\n      \"engines\": {\n        \"node\": \">= 8\"\n      }\n    },\n    \"node_modules/debug\": {\n      \"version\": \"4.4.3\",\n      \"resolved\": \"https://registry.npmjs.org/debug/-/debug-4.4.3.tgz\",\n      \"integrity\": \"sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"ms\": \"^2.1.3\"\n      },\n      \"engines\": {\n        \"node\": \">=6.0\"\n      },\n      \"peerDependenciesMeta\": {\n        \"supports-color\": {\n          \"optional\": true\n        }\n      }\n    },\n    \"node_modules/depd\": {\n      \"version\": \"2.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/depd/-/depd-2.0.0.tgz\",\n      \"integrity\": \"sha512-g7nH6P6dyDioJogAAGprGpCtVImJhpPk/roCzdb3fIh61/s/nPsfR6onyMwkCAR/OlC3yBC0lESvUoQEAssIrw==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      }\n    },\n    \"node_modules/diff\": {\n      \"version\": \"9.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/diff/-/diff-9.0.0.tgz\",\n      \"integrity\": \"sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==\",\n      \"license\": \"BSD-3-Clause\",\n      \"engines\": {\n        \"node\": \">=0.3.1\"\n      }\n    },\n    \"node_modules/dunder-proto\": {\n      \"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/dunder-proto/-/dunder-proto-1.0.1.tgz\",\n      \"integrity\": \"sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"call-bind-apply-helpers\": \"^1.0.1\",\n        \"es-errors\": \"^1.3.0\",\n        \"gopd\": \"^1.2.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      }\n    },\n    \"node_modules/ee-first\": {\n      \"version\": \"1.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/ee-first/-/ee-first-1.1.1.tgz\",\n      \"integrity\": \"sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==\",\n      \"license\": \"MIT\",\n      \"peer\": true\n    },\n    \"node_modules/encodeurl\": {\n      \"version\": \"2.0.3\",\n      \"resolved\": \"https://registry.npmjs.org/encodeurl/-/encodeurl-2.0.3.tgz\",\n      \"integrity\": \"sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/es-define-property\": {\n      \"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/es-define-property/-/es-define-property-1.0.1.tgz\",\n      \"integrity\": \"sha512-e3nRfgfUZ4rNGL232gUgX06QNyyez04KdjFrF+LTRoOXmrOgFKDg4BCdsjW8EnT69eqdYGmRpJwiPVYNrCaW3g==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      }\n    },\n    \"node_modules/es-errors\": {\n      \"version\": \"1.3.0\",\n      \"resolved\": \"https://registry.npmjs.org/es-errors/-/es-errors-1.3.0.tgz\",\n      \"integrity\": \"sha512-Zf5H2Kxt2xjTvbJvP2ZWLEICxA6j+hAmMzIlypy4xcBg1vKVnx89Wy0GbS+kf5cwCVFFzdCFh2XSCFNULS6csw==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      }\n    },\n    \"node_modules/es-object-atoms\": {\n      \"version\": \"1.1.2\",\n      \"resolved\": \"https://registry.npmjs.org/es-object-atoms/-/es-object-atoms-1.1.2.tgz\",\n      \"integrity\": \"sha512-HWcBoN6NileqtSydK2FqHbS/LoDd2pqrnQHLyJzBj4kOp/ky2MWMN694xOfkK8/SnUsW2DH7EfyVlydKCsm1Zw==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"es-errors\": \"^1.3.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      }\n    },\n    \"node_modules/escape-html\": {\n      \"version\": \"1.0.3\",\n      \"resolved\": \"https://registry.npmjs.org/escape-html/-/escape-html-1.0.3.tgz\",\n      \"integrity\": \"sha512-NiSupZ4OeuGwr68lGIeym/ksIZMJodUGOSCZ/FSnTxcrekbvqrgdUxlJOMpijaKZVjAJrWrGs/6Jy8OMuyj9ow==\",\n      \"license\": \"MIT\",\n      \"peer\": true\n    },\n    \"node_modules/etag\": {\n      \"version\": \"1.8.1\",\n      \"resolved\": \"https://registry.npmjs.org/etag/-/etag-1.8.1.tgz\",\n      \"integrity\": \"sha512-aIL5Fx7mawVa300al2BnEE4iNvo1qETxLrPI/o05L7z6go7fCw1J6EQmbK4FmJ2AS7kgVF/KEZWufBfdClMcPg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.6\"\n      }\n    },\n    \"node_modules/eventsource\": {\n      \"version\": \"3.0.7\",\n      \"resolved\": \"https://registry.npmjs.org/eventsource/-/eventsource-3.0.7.tgz\",\n      \"integrity\": \"sha512-CRT1WTyuQoD771GW56XEZFQ/ZoSfWid1alKGDYMmkt2yl8UXrVR4pspqWNEcqKvVIzg6PAltWjxcSSPrboA4iA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"eventsource-parser\": \"^3.0.1\"\n      },\n      \"engines\": {\n        \"node\": \">=18.0.0\"\n      }\n    },\n    \"node_modules/eventsource-parser\": {\n      \"version\": \"3.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/eventsource-parser/-/eventsource-parser-3.1.1.tgz\",\n      \"integrity\": \"sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=18.0.0\"\n      }\n    },\n    \"node_modules/express\": {\n      \"version\": \"5.3.0\",\n      \"resolved\": \"https://registry.npmjs.org/express/-/express-5.3.0.tgz\",\n      \"integrity\": \"sha512-qCqy1xSoaugxOD4IVHb1ZWdkvCF2W3aE2okKouWj8VwJ+ztskSiXoBnCSJqfKT+cVPJhuJqe9YLbY425+Zh00g==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"accepts\": \"^2.0.0\",\n        \"body-parser\": \"^2.3.0\",\n        \"content-disposition\": \"^2.0.1\",\n        \"content-type\": \"^2.0.0\",\n        \"cookie\": \"^0.7.1\",\n        \"cookie-signature\": \"^1.2.1\",\n        \"debug\": \"^4.4.0\",\n        \"depd\": \"^2.0.0\",\n        \"encodeurl\": \"^2.0.0\",\n        \"escape-html\": \"^1.0.3\",\n        \"etag\": \"^1.8.1\",\n        \"finalhandler\": \"^2.1.0\",\n        \"fresh\": \"^2.0.0\",\n        \"http-errors\": \"^2.0.0\",\n        \"merge-descriptors\": \"^2.0.0\",\n        \"mime-types\": \"^3.0.0\",\n        \"on-finished\": \"^2.4.1\",\n        \"once\": \"^1.4.0\",\n        \"parseurl\": \"^1.3.3\",\n        \"proxy-addr\": \"^2.0.8\",\n        \"qs\": \"^6.16.0\",\n        \"range-parser\": \"^1.2.1\",\n        \"router\": \"^2.2.0\",\n        \"send\": \"^1.1.0\",\n        \"serve-static\": \"^2.2.0\",\n        \"statuses\": \"^2.0.1\",\n        \"type-is\": \"^2.1.0\",\n        \"vary\": \"^1.1.2\"\n      },\n      \"engines\": {\n        \"node\": \">= 18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/express-rate-limit\": {\n      \"version\": \"8.7.6\",\n      \"resolved\": \"https://registry.npmjs.org/express-rate-limit/-/express-rate-limit-8.7.6.tgz\",\n      \"integrity\": \"sha512-dJhOEVq65pkGdDvM1sw/w8FbZTC+zvbfK53sW/7wXLnIaNw6p9lD9R5jz87T1XAyOKrxU8ICDlibW9VvlZ9p4Q==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"debug\": \"^4.4.3\",\n        \"ip-address\": \"^10.2.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 16\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/express-rate-limit\"\n      },\n      \"peerDependencies\": {\n        \"express\": \">= 4.11\"\n      }\n    },\n    \"node_modules/express/node_modules/content-type\": {\n      \"version\": \"2.1.0\",\n      \"resolved\": \"https://registry.npmjs.org/content-type/-/content-type-2.1.0.tgz\",\n      \"integrity\": \"sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/fast-deep-equal\": {\n      \"version\": \"3.1.3\",\n      \"resolved\": \"https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.3.tgz\",\n      \"integrity\": \"sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==\",\n      \"license\": \"MIT\",\n      \"peer\": true\n    },\n    \"node_modules/fast-sha256\": {\n      \"version\": \"1.3.0\",\n      \"resolved\": \"https://registry.npmjs.org/fast-sha256/-/fast-sha256-1.3.0.tgz\",\n      \"integrity\": \"sha512-n11RGP/lrWEFI/bWdygLxhI+pVeo1ZYIVwvvPkW7azl/rOy+F3HYRZ2K5zeE9mmkhQppyv9sQFx0JM9UabnpPQ==\",\n      \"license\": \"Unlicense\",\n      \"peer\": true\n    },\n    \"node_modules/fast-uri\": {\n      \"version\": \"3.1.9\",\n      \"resolved\": \"https://registry.npmjs.org/fast-uri/-/fast-uri-3.1.9.tgz\",\n      \"integrity\": \"sha512-hS/0Wt3Ya043oKXs0sIxrMpKQITXhMLIrVAKKXi4gozGC9v7YRWVnXIZzjNPTO02M9BdxLCWqK1yRXgNziVyJQ==\",\n      \"funding\": [\n        {\n          \"type\": \"github\",\n          \"url\": \"https://github.com/sponsors/fastify\"\n        },\n        {\n          \"type\": \"opencollective\",\n          \"url\": \"https://opencollective.com/fastify\"\n        }\n      ],\n      \"license\": \"BSD-3-Clause\",\n      \"peer\": true\n    },\n    \"node_modules/finalhandler\": {\n      \"version\": \"2.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/finalhandler/-/finalhandler-2.1.1.tgz\",\n      \"integrity\": \"sha512-S8KoZgRZN+a5rNwqTxlZZePjT/4cnm0ROV70LedRHZ0p8u9fRID0hJUZQpkKLzro8LfmC8sx23bY6tVNxv8pQA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"debug\": \"^4.4.0\",\n        \"encodeurl\": \"^2.0.0\",\n        \"escape-html\": \"^1.0.3\",\n        \"on-finished\": \"^2.4.1\",\n        \"parseurl\": \"^1.3.3\",\n        \"statuses\": \"^2.0.1\"\n      },\n      \"engines\": {\n        \"node\": \">= 18.0.0\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/forwarded\": {\n      \"version\": \"0.2.0\",\n      \"resolved\": \"https://registry.npmjs.org/forwarded/-/forwarded-0.2.0.tgz\",\n      \"integrity\": \"sha512-buRG0fpBtRHSTCOASe6hD258tEubFoRLb4ZNA6NxMVHNw2gOcwHo9wyablzMzOA5z9xA9L1KNjk/Nt6MT9aYow==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.6\"\n      }\n    },\n    \"node_modules/fresh\": {\n      \"version\": \"2.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/fresh/-/fresh-2.0.0.tgz\",\n      \"integrity\": \"sha512-Rx/WycZ60HOaqLKAi6cHRKKI7zxWbJ31MhntmtwMoaTeF7XFH9hhBp8vITaMidfljRQ6eYWCKkaTK+ykVJHP2A==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      }\n    },\n    \"node_modules/function-bind\": {\n      \"version\": \"1.1.2\",\n      \"resolved\": \"https://registry.npmjs.org/function-bind/-/function-bind-1.1.2.tgz\",\n      \"integrity\": \"sha512-7XHNxH7qX9xG5mIwxkhumTox/MIRNcOgDrxWsMt2pAr23WHp6MrRlN7FBSFpCpr+oVO0F744iUgR82nJMfG2SA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/get-intrinsic\": {\n      \"version\": \"1.3.0\",\n      \"resolved\": \"https://registry.npmjs.org/get-intrinsic/-/get-intrinsic-1.3.0.tgz\",\n      \"integrity\": \"sha512-9fSjSaos/fRIVIp+xSJlE6lfwhES7LNtKaCBIamHsjr2na1BiABJPo0mOjjz8GJDURarmCPGqaiVg5mfjb98CQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"call-bind-apply-helpers\": \"^1.0.2\",\n        \"es-define-property\": \"^1.0.1\",\n        \"es-errors\": \"^1.3.0\",\n        \"es-object-atoms\": \"^1.1.1\",\n        \"function-bind\": \"^1.1.2\",\n        \"get-proto\": \"^1.0.1\",\n        \"gopd\": \"^1.2.0\",\n        \"has-symbols\": \"^1.1.0\",\n        \"hasown\": \"^2.0.2\",\n        \"math-intrinsics\": \"^1.1.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/get-proto\": {\n      \"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/get-proto/-/get-proto-1.0.1.tgz\",\n      \"integrity\": \"sha512-sTSfBjoXBp89JvIKIefqw7U2CCebsc74kiY6awiGogKtoSGbgjYE/G/+l9sF3MWFPNc9IcoOC4ODfKHfxFmp0g==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"dunder-proto\": \"^1.0.1\",\n        \"es-object-atoms\": \"^1.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      }\n    },\n    \"node_modules/gopd\": {\n      \"version\": \"1.2.0\",\n      \"resolved\": \"https://registry.npmjs.org/gopd/-/gopd-1.2.0.tgz\",\n      \"integrity\": \"sha512-ZUKRh6/kUFoAiTAtTYPZJ3hw9wNxx+BIBOijnlG9PnrJsCcSjs1wyyD6vJpaYtgnzDrKYRSqf3OO6Rfa93xsRg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/has-symbols\": {\n      \"version\": \"1.1.0\",\n      \"resolved\": \"https://registry.npmjs.org/has-symbols/-/has-symbols-1.1.0.tgz\",\n      \"integrity\": \"sha512-1cDNdwJ2Jaohmb3sg4OmKaMBwuC48sYni5HUw2DvsC8LjGTLK9h+eb1X6RyuOHe4hT0ULCW68iomhjUoKUqlPQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/hasown\": {\n      \"version\": \"2.0.4\",\n      \"resolved\": \"https://registry.npmjs.org/hasown/-/hasown-2.0.4.tgz\",\n      \"integrity\": \"sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"function-bind\": \"^1.1.2\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      }\n    },\n    \"node_modules/hono\": {\n      \"version\": \"4.13.27\",\n      \"resolved\": \"https://registry.npmjs.org/hono/-/hono-4.13.27.tgz\",\n      \"integrity\": \"sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=16.9.0\"\n      }\n    },\n    \"node_modules/http-errors\": {\n      \"version\": \"2.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/http-errors/-/http-errors-2.0.1.tgz\",\n      \"integrity\": \"sha512-4FbRdAX+bSdmo4AUFuS0WNiPz8NgFt+r8ThgNWmlrjQjt1Q7ZR9+zTlce2859x4KSXrwIsaeTqDoKQmtP8pLmQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"depd\": \"~2.0.0\",\n        \"inherits\": \"~2.0.4\",\n        \"setprototypeof\": \"~1.2.0\",\n        \"statuses\": \"~2.0.2\",\n        \"toidentifier\": \"~1.0.1\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/iconv-lite\": {\n      \"version\": \"0.7.3\",\n      \"resolved\": \"https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.7.3.tgz\",\n      \"integrity\": \"sha512-IKXpvIzjnC9XTAUbVBcMfGS0EPaIXtW6v+zr+RRp+hqULEpo0owZax6wyRwPOJbWbzjYspQwusTsfVr0ifh4uQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"safer-buffer\": \">= 2.1.2 < 3.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">=0.10.0\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/inherits\": {\n      \"version\": \"2.0.4\",\n      \"resolved\": \"https://registry.npmjs.org/inherits/-/inherits-2.0.4.tgz\",\n      \"integrity\": \"sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==\",\n      \"license\": \"ISC\",\n      \"peer\": true\n    },\n    \"node_modules/ip-address\": {\n      \"version\": \"10.7.7\",\n      \"resolved\": \"https://registry.npmjs.org/ip-address/-/ip-address-10.7.7.tgz\",\n      \"integrity\": \"sha512-He15rAs4jip5AEAz7XM9L+S6Y8LBMIDj6YewbYuJfmDnOCKWb+3TLOGnHFBTAIW7wpm5ohtZ+Xyo5PEaG+O2vQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 12\"\n      }\n    },\n    \"node_modules/ipaddr.js\": {\n      \"version\": \"1.9.1\",\n      \"resolved\": \"https://registry.npmjs.org/ipaddr.js/-/ipaddr.js-1.9.1.tgz\",\n      \"integrity\": \"sha512-0KI/607xoxSToH7GjN1FfSbLoU0+btTicjsQSWQlh/hZykN8KpmMf7uYwPW3R+akZ6R/w18ZlXSHBYXiYUPO3g==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.10\"\n      }\n    },\n    \"node_modules/is-promise\": {\n      \"version\": \"4.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/is-promise/-/is-promise-4.0.0.tgz\",\n      \"integrity\": \"sha512-hvpoI6korhJMnej285dSg6nu1+e6uxs7zG3BYAm5byqDsgJNWwxzM6z6iZiAgQR4TJ30JmBTOwqZUw3WlyH3AQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true\n    },\n    \"node_modules/isexe\": {\n      \"version\": \"2.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz\",\n      \"integrity\": \"sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==\",\n      \"license\": \"ISC\",\n      \"peer\": true\n    },\n    \"node_modules/jose\": {\n      \"version\": \"6.3.1\",\n      \"resolved\": \"https://registry.npmjs.org/jose/-/jose-6.3.1.tgz\",\n      \"integrity\": \"sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/panva\"\n      }\n    },\n    \"node_modules/json-schema-to-ts\": {\n      \"version\": \"3.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/json-schema-to-ts/-/json-schema-to-ts-3.1.1.tgz\",\n      \"integrity\": \"sha512-+DWg8jCJG2TEnpy7kOm/7/AxaYoaRbjVB4LFZLySZlWn8exGs3A4OLJR966cVvU26N7X9TWxl+Jsw7dzAqKT6g==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"@babel/runtime\": \"^7.18.3\",\n        \"ts-algebra\": \"^2.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">=16\"\n      }\n    },\n    \"node_modules/json-schema-traverse\": {\n      \"version\": \"1.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/json-schema-traverse/-/json-schema-traverse-1.0.0.tgz\",\n      \"integrity\": \"sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==\",\n      \"license\": \"MIT\",\n      \"peer\": true\n    },\n    \"node_modules/json-schema-typed\": {\n      \"version\": \"8.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/json-schema-typed/-/json-schema-typed-8.0.2.tgz\",\n      \"integrity\": \"sha512-fQhoXdcvc3V28x7C7BMs4P5+kNlgUURe2jmUT1T//oBRMDrqy1QPelJimwZGo7Hg9VPV3EQV5Bnq4hbFy2vetA==\",\n      \"license\": \"BSD-2-Clause\",\n      \"peer\": true\n    },\n    \"node_modules/math-intrinsics\": {\n      \"version\": \"1.1.0\",\n      \"resolved\": \"https://registry.npmjs.org/math-intrinsics/-/math-intrinsics-1.1.0.tgz\",\n      \"integrity\": \"sha512-/IXtbwEk5HTPyEwyKX6hGkYXxM9nbj64B+ilVJnC/R6B0pH5G4V3b0pVbL7DBj4tkhBAppbQUlf6F6Xl9LHu1g==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      }\n    },\n    \"node_modules/media-typer\": {\n      \"version\": \"1.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/media-typer/-/media-typer-1.1.1.tgz\",\n      \"integrity\": \"sha512-yz3xRaG20c6/BOzvYoDaGtPmGscs7YivItZEEqe6GbwNfHuxu9YNmvnEkMzKldAGY4/80pRcQRZSEnhquk9XuQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/merge-descriptors\": {\n      \"version\": \"2.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/merge-descriptors/-/merge-descriptors-2.0.0.tgz\",\n      \"integrity\": \"sha512-Snk314V5ayFLhp3fkUREub6WtjBfPdCPY1Ln8/8munuLuiYhsABgBVWsozAG+MWMbVEvcdcpbi9R7ww22l9Q3g==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/mime-db\": {\n      \"version\": \"1.54.0\",\n      \"resolved\": \"https://registry.npmjs.org/mime-db/-/mime-db-1.54.0.tgz\",\n      \"integrity\": \"sha512-aU5EJuIN2WDemCcAp2vFBfp/m4EAhWJnUNSSw0ixs7/kXbd6Pg64EmwJkNdFhB8aWt1sH2CTXrLxo/iAGV3oPQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.6\"\n      }\n    },\n    \"node_modules/mime-types\": {\n      \"version\": \"3.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/mime-types/-/mime-types-3.0.2.tgz\",\n      \"integrity\": \"sha512-Lbgzdk0h4juoQ9fCKXW4by0UJqj+nOOrI9MJ1sSj4nI8aI2eo1qmvQEie4VD1glsS250n15LsWsYtCugiStS5A==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"mime-db\": \"^1.54.0\"\n      },\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/ms\": {\n      \"version\": \"2.1.3\",\n      \"resolved\": \"https://registry.npmjs.org/ms/-/ms-2.1.3.tgz\",\n      \"integrity\": \"sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==\",\n      \"license\": \"MIT\",\n      \"peer\": true\n    },\n    \"node_modules/negotiator\": {\n      \"version\": \"1.1.0\",\n      \"resolved\": \"https://registry.npmjs.org/negotiator/-/negotiator-1.1.0.tgz\",\n      \"integrity\": \"sha512-NMPBRMJgiQHjbd8phG3Vebdx4kZ1H121rbl5IkMqeOsahptB9BKo/d7oJ3zTXqTgagn2bWlNSXkh0QUGM31RYg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"content-type\": \"^2.1.0\"\n      },\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/negotiator/node_modules/content-type\": {\n      \"version\": \"2.1.0\",\n      \"resolved\": \"https://registry.npmjs.org/content-type/-/content-type-2.1.0.tgz\",\n      \"integrity\": \"sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/object-assign\": {\n      \"version\": \"4.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/object-assign/-/object-assign-4.1.1.tgz\",\n      \"integrity\": \"sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=0.10.0\"\n      }\n    },\n    \"node_modules/object-inspect\": {\n      \"version\": \"1.14.0\",\n      \"resolved\": \"https://registry.npmjs.org/object-inspect/-/object-inspect-1.14.0.tgz\",\n      \"integrity\": \"sha512-IVgHNlp/jwQX271+Xzoq9LZNTWXxZK+cEOrGBOBxXNbn7fapnZ+Ts6TVMgNOuAezwG2wdtnMX97tTPK6VEnuOQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/on-finished\": {\n      \"version\": \"2.4.2\",\n      \"resolved\": \"https://registry.npmjs.org/on-finished/-/on-finished-2.4.2.tgz\",\n      \"integrity\": \"sha512-ATWUv387i+nLD49EiDoOft5scf32Vsdz3ktrQJG9bi7jRFmaXTssvyvj1EmeKVVgvesbqUtvQQvaS2TpTukAZQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"ee-first\": \"1.1.1\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/once\": {\n      \"version\": \"1.4.0\",\n      \"resolved\": \"https://registry.npmjs.org/once/-/once-1.4.0.tgz\",\n      \"integrity\": \"sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==\",\n      \"license\": \"ISC\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"wrappy\": \"1\"\n      }\n    },\n    \"node_modules/parseurl\": {\n      \"version\": \"1.3.3\",\n      \"resolved\": \"https://registry.npmjs.org/parseurl/-/parseurl-1.3.3.tgz\",\n      \"integrity\": \"sha512-CiyeOxFT/JZyN5m0z9PfXw4SCBJ6Sygz1Dpl0wqjlhDEGGBP1GnsUVEL0p63hoG1fcj3fHynXi9NYO4nWOL+qQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      }\n    },\n    \"node_modules/path-key\": {\n      \"version\": \"3.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz\",\n      \"integrity\": \"sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=8\"\n      }\n    },\n    \"node_modules/path-to-regexp\": {\n      \"version\": \"8.4.2\",\n      \"resolved\": \"https://registry.npmjs.org/path-to-regexp/-/path-to-regexp-8.4.2.tgz\",\n      \"integrity\": \"sha512-qRcuIdP69NPm4qbACK+aDogI5CBDMi1jKe0ry5rSQJz8JVLsC7jV8XpiJjGRLLol3N+R5ihGYcrPLTno6pAdBA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/pkce-challenge\": {\n      \"version\": \"5.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/pkce-challenge/-/pkce-challenge-5.0.2.tgz\",\n      \"integrity\": \"sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=16.20.0\"\n      }\n    },\n    \"node_modules/proxy-addr\": {\n      \"version\": \"2.0.8\",\n      \"resolved\": \"https://registry.npmjs.org/proxy-addr/-/proxy-addr-2.0.8.tgz\",\n      \"integrity\": \"sha512-5nnx0yGyVUcY6t9RnWcARWtwT9F1D8O9rt08htPvnd49W1IgZtmLkhu9WfMzQj1cFxjHIO6connUNVW5k7AVyQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"forwarded\": \"0.2.0\",\n        \"ipaddr.js\": \"1.9.1\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.10\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/qs\": {\n      \"version\": \"6.17.2\",\n      \"resolved\": \"https://registry.npmjs.org/qs/-/qs-6.17.2.tgz\",\n      \"integrity\": \"sha512-bvpC1/FAyCs9N4zOou5SfKHfyzEnDadNuspMmBKFU7enxU6Mx2DMtDhXavBs2G3SC1SpyDhJkOk5InIIMMEksw==\",\n      \"license\": \"BSD-3-Clause\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"es-define-property\": \"^1.0.1\",\n        \"side-channel\": \"^1.1.1\"\n      },\n      \"engines\": {\n        \"node\": \">=0.6\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/range-parser\": {\n      \"version\": \"1.3.0\",\n      \"resolved\": \"https://registry.npmjs.org/range-parser/-/range-parser-1.3.0.tgz\",\n      \"integrity\": \"sha512-hek2mFQpPuI4E1BBKrSto+BU3e3x4xuarsbiwr3+lf7p44juvFMV0XFWQAP3xUyqXA4RrXLIoaSUGbSt056ZMw==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.6\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/raw-body\": {\n      \"version\": \"3.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/raw-body/-/raw-body-3.0.2.tgz\",\n      \"integrity\": \"sha512-K5zQjDllxWkf7Z5xJdV0/B0WTNqx6vxG70zJE4N0kBs4LovmEYWJzQGxC9bS9RAKu3bgM40lrd5zoLJ12MQ5BA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"bytes\": \"~3.1.2\",\n        \"http-errors\": \"~2.0.1\",\n        \"iconv-lite\": \"~0.7.0\",\n        \"unpipe\": \"~1.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.10\"\n      }\n    },\n    \"node_modules/require-from-string\": {\n      \"version\": \"2.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/require-from-string/-/require-from-string-2.0.2.tgz\",\n      \"integrity\": \"sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=0.10.0\"\n      }\n    },\n    \"node_modules/router\": {\n      \"version\": \"2.3.0\",\n      \"resolved\": \"https://registry.npmjs.org/router/-/router-2.3.0.tgz\",\n      \"integrity\": \"sha512-bpowRfGjEPe8t9R6fJIzhwmyCGAXwKvxBUsgJm+bJukwdcWmUXbMo7p22w7aYmQBPQTUMNqMV39YX0kMou3z8w==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"debug\": \"^4.4.0\",\n        \"depd\": \"^2.0.0\",\n        \"is-promise\": \"^4.0.0\",\n        \"parseurl\": \"^1.3.3\",\n        \"path-to-regexp\": \"^8.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/safer-buffer\": {\n      \"version\": \"2.1.2\",\n      \"resolved\": \"https://registry.npmjs.org/safer-buffer/-/safer-buffer-2.1.2.tgz\",\n      \"integrity\": \"sha512-YZo3K82SD7Riyi0E1EQPojLz7kpepnSQI9IyPbHHg1XXXevb5dJI7tpyN2ADxGcQbHG7vcyRHk0cbwqcQriUtg==\",\n      \"license\": \"MIT\",\n      \"peer\": true\n    },\n    \"node_modules/send\": {\n      \"version\": \"1.2.1\",\n      \"resolved\": \"https://registry.npmjs.org/send/-/send-1.2.1.tgz\",\n      \"integrity\": \"sha512-1gnZf7DFcoIcajTjTwjwuDjzuz4PPcY2StKPlsGAQ1+YH20IRVrBaXSWmdjowTJ6u8Rc01PoYOGHXfP1mYcZNQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"debug\": \"^4.4.3\",\n        \"encodeurl\": \"^2.0.0\",\n        \"escape-html\": \"^1.0.3\",\n        \"etag\": \"^1.8.1\",\n        \"fresh\": \"^2.0.0\",\n        \"http-errors\": \"^2.0.1\",\n        \"mime-types\": \"^3.0.2\",\n        \"ms\": \"^2.1.3\",\n        \"on-finished\": \"^2.4.1\",\n        \"range-parser\": \"^1.2.1\",\n        \"statuses\": \"^2.0.2\"\n      },\n      \"engines\": {\n        \"node\": \">= 18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/serve-static\": {\n      \"version\": \"2.2.1\",\n      \"resolved\": \"https://registry.npmjs.org/serve-static/-/serve-static-2.2.1.tgz\",\n      \"integrity\": \"sha512-xRXBn0pPqQTVQiC8wyQrKs2MOlX24zQ0POGaj0kultvoOCstBQM5yvOhAVSUwOMjQtTvsPWoNCHfPGwaaQJhTw==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"encodeurl\": \"^2.0.0\",\n        \"escape-html\": \"^1.0.3\",\n        \"parseurl\": \"^1.3.3\",\n        \"send\": \"^1.2.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/setprototypeof\": {\n      \"version\": \"1.2.0\",\n      \"resolved\": \"https://registry.npmjs.org/setprototypeof/-/setprototypeof-1.2.0.tgz\",\n      \"integrity\": \"sha512-E5LDX7Wrp85Kil5bhZv46j8jOeboKq5JMmYM3gVGdGH8xFpPWXUMsNrlODCrkoxMEeNi/XZIwuRvY4XNwYMJpw==\",\n      \"license\": \"ISC\",\n      \"peer\": true\n    },\n    \"node_modules/shebang-command\": {\n      \"version\": \"2.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz\",\n      \"integrity\": \"sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"shebang-regex\": \"^3.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">=8\"\n      }\n    },\n    \"node_modules/shebang-regex\": {\n      \"version\": \"3.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz\",\n      \"integrity\": \"sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=8\"\n      }\n    },\n    \"node_modules/side-channel\": {\n      \"version\": \"1.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/side-channel/-/side-channel-1.1.1.tgz\",\n      \"integrity\": \"sha512-6x6dK6zJdpTzF4sQeNYxwtvBzf6Eg4GtlesS94HOvTudUeyK2WXAaIfmDgsyslYrRBeFIlsi54AYsFGUuhmvrQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"es-errors\": \"^1.3.0\",\n        \"object-inspect\": \"^1.13.4\",\n        \"side-channel-list\": \"^1.0.1\",\n        \"side-channel-map\": \"^1.0.1\",\n        \"side-channel-weakmap\": \"^1.0.2\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/side-channel-list\": {\n      \"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/side-channel-list/-/side-channel-list-1.0.1.tgz\",\n      \"integrity\": \"sha512-mjn/0bi/oUURjc5Xl7IaWi/OJJJumuoJFQJfDDyO46+hBWsfaVM65TBHq2eoZBhzl9EchxOijpkbRC8SVBQU0w==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"es-errors\": \"^1.3.0\",\n        \"object-inspect\": \"^1.13.4\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/side-channel-map\": {\n      \"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/side-channel-map/-/side-channel-map-1.0.1.tgz\",\n      \"integrity\": \"sha512-VCjCNfgMsby3tTdo02nbjtM/ewra6jPHmpThenkTYh8pG9ucZ/1P8So4u4FGBek/BjpOVsDCMoLA/iuBKIFXRA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"call-bound\": \"^1.0.2\",\n        \"es-errors\": \"^1.3.0\",\n        \"get-intrinsic\": \"^1.2.5\",\n        \"object-inspect\": \"^1.13.3\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/side-channel-weakmap\": {\n      \"version\": \"1.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/side-channel-weakmap/-/side-channel-weakmap-1.0.2.tgz\",\n      \"integrity\": \"sha512-WPS/HvHQTYnHisLo9McqBHOJk2FkHO/tlpvldyrnem4aeQp4hai3gythswg6p01oSoTl58rcpiFAjF2br2Ak2A==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"call-bound\": \"^1.0.2\",\n        \"es-errors\": \"^1.3.0\",\n        \"get-intrinsic\": \"^1.2.5\",\n        \"object-inspect\": \"^1.13.3\",\n        \"side-channel-map\": \"^1.0.1\"\n      },\n      \"engines\": {\n        \"node\": \">= 0.4\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/ljharb\"\n      }\n    },\n    \"node_modules/standardwebhooks\": {\n      \"version\": \"1.3.0\",\n      \"resolved\": \"https://registry.npmjs.org/standardwebhooks/-/standardwebhooks-1.3.0.tgz\",\n      \"integrity\": \"sha512-5W9skHjqAm2dlA9wWvglTP+oX47JX4lFXVk1aJV7+TG1snvTR4QXaVgPscEzvOw9GRreeavMwbqEeL+MGhZHCg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"@stablelib/base64\": \"^1.0.0\",\n        \"fast-sha256\": \"^1.3.0\"\n      }\n    },\n    \"node_modules/statuses\": {\n      \"version\": \"2.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/statuses/-/statuses-2.0.2.tgz\",\n      \"integrity\": \"sha512-DvEy55V3DB7uknRo+4iOGT5fP1slR8wQohVdknigZPMpMstaKJQWhwiYBACJE3Ul2pTnATihhBYnRhZQHGBiRw==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      }\n    },\n    \"node_modules/toidentifier\": {\n      \"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/toidentifier/-/toidentifier-1.0.1.tgz\",\n      \"integrity\": \"sha512-o5sSPKEkg/DIQNmH43V0/uerLrpzVedkUh8tGNvaeXpfpuwjKenlSox/2O/BTlZUtEe+JG7s5YhEz608PlAHRA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=0.6\"\n      }\n    },\n    \"node_modules/ts-algebra\": {\n      \"version\": \"2.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/ts-algebra/-/ts-algebra-2.0.0.tgz\",\n      \"integrity\": \"sha512-FPAhNPFMrkwz76P7cdjdmiShwMynZYN6SgOujD1urY4oNm80Ou9oMdmbR45LotcKOXoy7wSmHkRFE6Mxbrhefw==\",\n      \"license\": \"MIT\",\n      \"peer\": true\n    },\n    \"node_modules/type-is\": {\n      \"version\": \"2.1.0\",\n      \"resolved\": \"https://registry.npmjs.org/type-is/-/type-is-2.1.0.tgz\",\n      \"integrity\": \"sha512-faYHw0anBbc/kWF3zFTEnxSFOAGUX9GFbOBthvDdLsIlEoWOFOtS0zgCiQYwIskL9iGXZL3kAXD8OoZ4GmMATA==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"content-type\": \"^2.0.0\",\n        \"media-typer\": \"^1.1.0\",\n        \"mime-types\": \"^3.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">= 18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/type-is/node_modules/content-type\": {\n      \"version\": \"2.1.0\",\n      \"resolved\": \"https://registry.npmjs.org/content-type/-/content-type-2.1.0.tgz\",\n      \"integrity\": \"sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"type\": \"opencollective\",\n        \"url\": \"https://opencollective.com/express\"\n      }\n    },\n    \"node_modules/unpipe\": {\n      \"version\": \"1.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/unpipe/-/unpipe-1.0.0.tgz\",\n      \"integrity\": \"sha512-pjy2bYhSsufwWlKwPc+l3cN7+wuJlK6uz0YdJEOlQDbl6jo/YlPi4mb8agUkVC8BF7V8NuzeyPNqRksA3hztKQ==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      }\n    },\n    \"node_modules/vary\": {\n      \"version\": \"1.1.2\",\n      \"resolved\": \"https://registry.npmjs.org/vary/-/vary-1.1.2.tgz\",\n      \"integrity\": \"sha512-BNGbWLfd0eUPabhkXUVm0j8uuvREyTh5ovRa/dyow/BqAbZJyC+5fU+IzQOzmAKzYqYRAISoRhdQr3eIZ/PXqg==\",\n      \"license\": \"MIT\",\n      \"peer\": true,\n      \"engines\": {\n        \"node\": \">= 0.8\"\n      }\n    },\n    \"node_modules/which\": {\n      \"version\": \"2.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/which/-/which-2.0.2.tgz\",\n      \"integrity\": \"sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==\",\n      \"license\": \"ISC\",\n      \"peer\": true,\n      \"dependencies\": {\n        \"isexe\": \"^2.0.0\"\n      },\n      \"bin\": {\n        \"node-which\": \"bin/node-which\"\n      },\n      \"engines\": {\n        \"node\": \">= 8\"\n      }\n    },\n    \"node_modules/wrappy\": {\n      \"version\": \"1.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/wrappy/-/wrappy-1.0.2.tgz\",\n      \"integrity\": \"sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==\",\n      \"license\": \"ISC\",\n      \"peer\": true\n    },\n    \"node_modules/zod\": {\n      \"version\": \"4.6.7\",\n      \"resolved\": \"https://registry.npmjs.org/zod/-/zod-4.6.7.tgz\",\n      \"integrity\": \"sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==\",\n      \"license\": \"MIT\",\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/colinhacks\"\n      }\n    },\n    \"node_modules/zod-to-json-schema\": {\n      \"version\": \"3.25.2\",\n      \"resolved\": \"https://registry.npmjs.org/zod-to-json-schema/-/zod-to-json-schema-3.25.2.tgz\",\n      \"integrity\": \"sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA==\",\n      \"license\": \"ISC\",\n      \"peer\": true,\n      \"peerDependencies\": {\n        \"zod\": \"^3.25.28 || ^4\"\n      }\n    }\n  }\n}\n",
+  "codex": "{\n  \"name\": \"squid-agent-adapter\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": {\n      \"name\": \"squid-agent-adapter\",\n      \"dependencies\": {\n        \"@agentclientprotocol/codex-acp\": \"2.16.0\"\n      }\n    },\n    \"node_modules/@agentclientprotocol/codex-acp\": {\n      \"version\": \"2.16.0\",\n      \"resolved\": \"https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.16.0.tgz\",\n      \"integrity\": \"sha512-f5s88idNuplfN+nIULVmw3tqGGUlJZQ9gMaprpFOksb+KCx9HJ1BmRKv6XhJ67I3Fw4qVctNWO5W9gxpwKcJ0w==\",\n      \"license\": \"Apache-2.0\",\n      \"dependencies\": {\n        \"@agentclientprotocol/sdk\": \"~2.15.0\",\n        \"@openai/codex\": \"^0.177.4\",\n        \"cross-spawn\": \"^7.0.6\",\n        \"diff\": \"^9.0.0\",\n        \"open\": \"^11.0.1\",\n        \"vscode-jsonrpc\": \"^9.0.1\",\n        \"zod\": \"^4.0.0\"\n      },\n      \"bin\": {\n        \"codex-acp\": \"dist/index.js\"\n      }\n    },\n    \"node_modules/@agentclientprotocol/sdk\": {\n      \"version\": \"2.15.0\",\n      \"resolved\": \"https://registry.npmjs.org/@agentclientprotocol/sdk/-/sdk-2.15.0.tgz\",\n      \"integrity\": \"sha512-mB6TH8bRutv8sIO6/nfUzPbTGU+8wYgrK/YCl77CZppBw+LJngYIWVqho5W5ZdkUc7gApjw973HrRIAwfu6Cbg==\",\n      \"license\": \"Apache-2.0\",\n      \"peerDependencies\": {\n        \"@modelcontextprotocol/server\": \"^2.4.0\",\n        \"zod\": \"^3.25.76 || ^4.0.0\"\n      },\n      \"peerDependenciesMeta\": {\n        \"@modelcontextprotocol/server\": {\n          \"optional\": true\n        }\n      }\n    },\n    \"node_modules/@openai/codex\": {\n      \"version\": \"0.177.4\",\n      \"resolved\": \"https://registry.npmjs.org/@openai/codex/-/codex-0.177.4.tgz\",\n      \"integrity\": \"sha512-lfogbYX9uDPAxBbIsVx1RbkYqwmi3Ir8EtY5O/yc3C2/lw0wFT91gNxh52Pv3jAymVjG67t5xByWEms3IX7rpw==\",\n      \"license\": \"Apache-2.0\",\n      \"bin\": {\n        \"codex\": \"bin/codex.js\"\n      },\n      \"engines\": {\n        \"node\": \">=16\"\n      },\n      \"optionalDependencies\": {\n        \"@openai/codex-darwin-arm64\": \"npm:@openai/codex@0.177.4-darwin-arm64\",\n        \"@openai/codex-darwin-x64\": \"npm:@openai/codex@0.177.4-darwin-x64\",\n        \"@openai/codex-linux-arm64\": \"npm:@openai/codex@0.177.4-linux-arm64\",\n        \"@openai/codex-linux-x64\": \"npm:@openai/codex@0.177.4-linux-x64\",\n        \"@openai/codex-win32-arm64\": \"npm:@openai/codex@0.177.4-win32-arm64\",\n        \"@openai/codex-win32-x64\": \"npm:@openai/codex@0.177.4-win32-x64\"\n      }\n    },\n    \"node_modules/@openai/codex-darwin-arm64\": {\n      \"name\": \"@openai/codex\",\n      \"version\": \"0.177.4-darwin-arm64\",\n      \"resolved\": \"https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-darwin-arm64.tgz\",\n      \"integrity\": \"sha512-3oTLmYi96o82dAFaxdxj0k1csY1Jw4if54aIrYUB1rE5UWNPv/mLzCQW9R4HjsVkuAOn4PUltYc41IJMDBh/9Q==\",\n      \"cpu\": [\n        \"arm64\"\n      ],\n      \"license\": \"Apache-2.0\",\n      \"optional\": true,\n      \"os\": [\n        \"darwin\"\n      ],\n      \"engines\": {\n        \"node\": \">=16\"\n      }\n    },\n    \"node_modules/@openai/codex-darwin-x64\": {\n      \"name\": \"@openai/codex\",\n      \"version\": \"0.177.4-darwin-x64\",\n      \"resolved\": \"https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-darwin-x64.tgz\",\n      \"integrity\": \"sha512-bOV0V5q7fUYrZngA2WTbhifGigA1OR4ihub5oBkiokG8uBtoeBoZm7cg4icYQPhqpcB/tuR2doKMa9xZKSFpuQ==\",\n      \"cpu\": [\n        \"x64\"\n      ],\n      \"license\": \"Apache-2.0\",\n      \"optional\": true,\n      \"os\": [\n        \"darwin\"\n      ],\n      \"engines\": {\n        \"node\": \">=16\"\n      }\n    },\n    \"node_modules/@openai/codex-linux-arm64\": {\n      \"name\": \"@openai/codex\",\n      \"version\": \"0.177.4-linux-arm64\",\n      \"resolved\": \"https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-linux-arm64.tgz\",\n      \"integrity\": \"sha512-vjnkpPe0ZsQRgJSin3gjQ7pxkwXwjNKl6JCVna1aATurelz76ezktRGvjhkZY+T8GK/bGsjFiBgVAtOXt1nM1Q==\",\n      \"cpu\": [\n        \"arm64\"\n      ],\n      \"license\": \"Apache-2.0\",\n      \"optional\": true,\n      \"os\": [\n        \"linux\"\n      ],\n      \"engines\": {\n        \"node\": \">=16\"\n      }\n    },\n    \"node_modules/@openai/codex-linux-x64\": {\n      \"name\": \"@openai/codex\",\n      \"version\": \"0.177.4-linux-x64\",\n      \"resolved\": \"https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-linux-x64.tgz\",\n      \"integrity\": \"sha512-DRvCCqRt4krDATyxcEYVHHniCshGkSlDOAyZXp0APe1y9F3ZFlDnNKZSnGVtQVUPhjR/h5t4GeT8jCp/kUnfFw==\",\n      \"cpu\": [\n        \"x64\"\n      ],\n      \"license\": \"Apache-2.0\",\n      \"optional\": true,\n      \"os\": [\n        \"linux\"\n      ],\n      \"engines\": {\n        \"node\": \">=16\"\n      }\n    },\n    \"node_modules/@openai/codex-win32-arm64\": {\n      \"name\": \"@openai/codex\",\n      \"version\": \"0.177.4-win32-arm64\",\n      \"resolved\": \"https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-win32-arm64.tgz\",\n      \"integrity\": \"sha512-c4edkyME8PO+dq1lz5W9KsEqjcnGG3YpOS/lHKqgw0G9N9YMiRkAxHGlXVcA8xpVyl1rO3hYeLrN4vDWHNdAhg==\",\n      \"cpu\": [\n        \"arm64\"\n      ],\n      \"license\": \"Apache-2.0\",\n      \"optional\": true,\n      \"os\": [\n        \"win32\"\n      ],\n      \"engines\": {\n        \"node\": \">=16\"\n      }\n    },\n    \"node_modules/@openai/codex-win32-x64\": {\n      \"name\": \"@openai/codex\",\n      \"version\": \"0.177.4-win32-x64\",\n      \"resolved\": \"https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-win32-x64.tgz\",\n      \"integrity\": \"sha512-DYswDG//5F6E1/a5g16ymZV5lx5/zdhiY0tIMGqj2mYOD2/LO3/ymubqjP/HFdMfYv3Lx30mYrz8Fx/YscL+dg==\",\n      \"cpu\": [\n        \"x64\"\n      ],\n      \"license\": \"Apache-2.0\",\n      \"optional\": true,\n      \"os\": [\n        \"win32\"\n      ],\n      \"engines\": {\n        \"node\": \">=16\"\n      }\n    },\n    \"node_modules/bundle-name\": {\n      \"version\": \"4.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/bundle-name/-/bundle-name-4.1.1.tgz\",\n      \"integrity\": \"sha512-DdH81/zPLVS11EUgWq3tEu/xn+EzljlMYooDNdzWEnFha3R3NBMpMV1UqYIpjYHV/SgpFKMIX1Oh7o06SjM/oA==\",\n      \"license\": \"MIT\",\n      \"dependencies\": {\n        \"run-applescript\": \"^7.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/cross-spawn\": {\n      \"version\": \"7.1.2\",\n      \"resolved\": \"https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz\",\n      \"integrity\": \"sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==\",\n      \"license\": \"MIT\",\n      \"dependencies\": {\n        \"path-key\": \"^3.1.0\",\n        \"shebang-command\": \"^2.0.0\",\n        \"which\": \"^2.0.1\"\n      },\n      \"engines\": {\n        \"node\": \">= 8\"\n      }\n    },\n    \"node_modules/default-browser\": {\n      \"version\": \"5.5.1\",\n      \"resolved\": \"https://registry.npmjs.org/default-browser/-/default-browser-5.5.1.tgz\",\n      \"integrity\": \"sha512-m1pAzaJgZ/gssEqlOhJkPJp8Xly7QyW6xcrkUa2KKcDeDSEMP7X8xipU3snUcfisTQx0w1AGae+9UtJSfVnXGw==\",\n      \"license\": \"MIT\",\n      \"dependencies\": {\n        \"bundle-name\": \"^4.1.0\",\n        \"default-browser-id\": \"^5.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/default-browser-id\": {\n      \"version\": \"5.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/default-browser-id/-/default-browser-id-5.0.1.tgz\",\n      \"integrity\": \"sha512-x1VCxdX4t+8wVfd1so/9w+vQ4vx7lKd2Qp5tDRutErwmR85OgmfX7RlLRMWafRMY7hbEiXIbudNrjOAPa/hL8Q==\",\n      \"license\": \"MIT\",\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/define-lazy-prop\": {\n      \"version\": \"3.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/define-lazy-prop/-/define-lazy-prop-3.0.0.tgz\",\n      \"integrity\": \"sha512-N+MeXYoqr3pOgn8xfyRPREN7gHakLYjhsHhWGT3fWAiL4IkAt0iDw14QiiEm2bE30c5XX5q0FtAA3CK5f9/BUg==\",\n      \"license\": \"MIT\",\n      \"engines\": {\n        \"node\": \">=12\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/diff\": {\n      \"version\": \"9.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/diff/-/diff-9.0.0.tgz\",\n      \"integrity\": \"sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==\",\n      \"license\": \"BSD-3-Clause\",\n      \"engines\": {\n        \"node\": \">=0.3.1\"\n      }\n    },\n    \"node_modules/is-docker\": {\n      \"version\": \"3.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/is-docker/-/is-docker-3.0.0.tgz\",\n      \"integrity\": \"sha512-eljcgEDlEns/7AXFosB5K/2nCM4P7FQPkGc/DWLy5rmFEWvZayGrik1d9/QIY5nJ4f9YsVvBkA6kJpHn9rISdQ==\",\n      \"license\": \"MIT\",\n      \"bin\": {\n        \"is-docker\": \"cli.js\"\n      },\n      \"engines\": {\n        \"node\": \"^12.20.0 || ^14.13.1 || >=16.0.0\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/is-in-ssh\": {\n      \"version\": \"1.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/is-in-ssh/-/is-in-ssh-1.0.0.tgz\",\n      \"integrity\": \"sha512-jYa6Q9rH90kR1vKB6NM7qqd1mge3Fx4Dhw5TVlK1MUBqhEOuCagrEHMevNuCcbECmXZ0ThXkRm+Ymr51HwEPAw==\",\n      \"license\": \"MIT\",\n      \"engines\": {\n        \"node\": \">=20\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/is-inside-container\": {\n      \"version\": \"1.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/is-inside-container/-/is-inside-container-1.0.0.tgz\",\n      \"integrity\": \"sha512-KIYLCCJghfHZxqjYBE7rEy0OBuTd5xCHS7tHVgvCLkx7StIoaxwNW3hCALgEUjFfeRk+MG/Qxmp/vtETEF3tRA==\",\n      \"license\": \"MIT\",\n      \"dependencies\": {\n        \"is-docker\": \"^3.0.0\"\n      },\n      \"bin\": {\n        \"is-inside-container\": \"cli.js\"\n      },\n      \"engines\": {\n        \"node\": \">=14.16\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/is-wsl\": {\n      \"version\": \"3.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/is-wsl/-/is-wsl-3.1.1.tgz\",\n      \"integrity\": \"sha512-e6rvdUCiQCAuumZslxRJWR/Doq4VpPR82kqclvcS0efgt430SlGIk05vdCN58+VrzgtIcfNODjozVielycD4Sw==\",\n      \"license\": \"MIT\",\n      \"dependencies\": {\n        \"is-inside-container\": \"^1.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">=16\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/isexe\": {\n      \"version\": \"2.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz\",\n      \"integrity\": \"sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==\",\n      \"license\": \"ISC\"\n    },\n    \"node_modules/open\": {\n      \"version\": \"11.0.4\",\n      \"resolved\": \"https://registry.npmjs.org/open/-/open-11.0.4.tgz\",\n      \"integrity\": \"sha512-++Zlftm0kVLPmzC06t6epuWmcRMDbI4z5P3NNX979WA/k23+NtSOynEGzsVfZwguKw2mi5umVgnBlJQMwRz4Pg==\",\n      \"license\": \"MIT\",\n      \"dependencies\": {\n        \"default-browser\": \"^5.5.1\",\n        \"define-lazy-prop\": \"^3.0.0\",\n        \"is-in-ssh\": \"^1.0.0\",\n        \"is-inside-container\": \"^1.0.0\",\n        \"powershell-utils\": \"^0.2.1\",\n        \"wsl-utils\": \"^1.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">=20\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/path-key\": {\n      \"version\": \"3.1.1\",\n      \"resolved\": \"https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz\",\n      \"integrity\": \"sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==\",\n      \"license\": \"MIT\",\n      \"engines\": {\n        \"node\": \">=8\"\n      }\n    },\n    \"node_modules/powershell-utils\": {\n      \"version\": \"0.2.1\",\n      \"resolved\": \"https://registry.npmjs.org/powershell-utils/-/powershell-utils-0.2.1.tgz\",\n      \"integrity\": \"sha512-C+y9x90UElAddDZmV4qOx9W53B61PO7cIqWz2dQsWlwswuq4mr8NEwytdGKboYbQlGZ3awrkTeNvcZiZNHnQ8A==\",\n      \"license\": \"MIT\",\n      \"engines\": {\n        \"node\": \">=20\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/run-applescript\": {\n      \"version\": \"7.1.0\",\n      \"resolved\": \"https://registry.npmjs.org/run-applescript/-/run-applescript-7.1.0.tgz\",\n      \"integrity\": \"sha512-DPe5pVFaAsinSaV6QjQ6gdiedWDcRCbUuiQfQa2wmWV7+xC9bGulGI8+TdRmoFkAPaBXk8CrAbnlY2ISniJ47Q==\",\n      \"license\": \"MIT\",\n      \"engines\": {\n        \"node\": \">=18\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/shebang-command\": {\n      \"version\": \"2.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz\",\n      \"integrity\": \"sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==\",\n      \"license\": \"MIT\",\n      \"dependencies\": {\n        \"shebang-regex\": \"^3.0.0\"\n      },\n      \"engines\": {\n        \"node\": \">=8\"\n      }\n    },\n    \"node_modules/shebang-regex\": {\n      \"version\": \"3.0.0\",\n      \"resolved\": \"https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz\",\n      \"integrity\": \"sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==\",\n      \"license\": \"MIT\",\n      \"engines\": {\n        \"node\": \">=8\"\n      }\n    },\n    \"node_modules/vscode-jsonrpc\": {\n      \"version\": \"9.0.3\",\n      \"resolved\": \"https://registry.npmjs.org/vscode-jsonrpc/-/vscode-jsonrpc-9.0.3.tgz\",\n      \"integrity\": \"sha512-qETYf9PCl1lVfwR+oBmMfc4vP2nqLNA35ABxorw3j06+xlKRgDVxbLgKm4Y/xPL0YWdeDjLoI4ImICIT3nB0zQ==\",\n      \"license\": \"MIT\",\n      \"engines\": {\n        \"node\": \">=14.0.0\"\n      }\n    },\n    \"node_modules/which\": {\n      \"version\": \"2.0.2\",\n      \"resolved\": \"https://registry.npmjs.org/which/-/which-2.0.2.tgz\",\n      \"integrity\": \"sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==\",\n      \"license\": \"ISC\",\n      \"dependencies\": {\n        \"isexe\": \"^2.0.0\"\n      },\n      \"bin\": {\n        \"node-which\": \"bin/node-which\"\n      },\n      \"engines\": {\n        \"node\": \">= 8\"\n      }\n    },\n    \"node_modules/wsl-utils\": {\n      \"version\": \"1.0.1\",\n      \"resolved\": \"https://registry.npmjs.org/wsl-utils/-/wsl-utils-1.0.1.tgz\",\n      \"integrity\": \"sha512-c16PKLIRxBYpR3jSWsdS7SFp0COm5SOQdiFjY818dYFHJbMGuLBszpF07LBWmOS1uzrHa9VGdynsEgoeKy0oOQ==\",\n      \"license\": \"MIT\",\n      \"dependencies\": {\n        \"is-wsl\": \"^3.1.0\",\n        \"powershell-utils\": \"^0.2.0\"\n      },\n      \"engines\": {\n        \"node\": \">=20\"\n      },\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/sindresorhus\"\n      }\n    },\n    \"node_modules/zod\": {\n      \"version\": \"4.6.7\",\n      \"resolved\": \"https://registry.npmjs.org/zod/-/zod-4.6.7.tgz\",\n      \"integrity\": \"sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==\",\n      \"license\": \"MIT\",\n      \"funding\": {\n        \"url\": \"https://github.com/sponsors/colinhacks\"\n      }\n    }\n  }\n}\n"
+};
 
 // Generated from registry/registry.json (a pinned copy of https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json).
 const listedSources            = [
@@ -6481,14 +6863,14 @@ const listedSources            = [
   }
 ];
 
-return { runnerVersion, harnessSources, listedSources };
+return { runnerVersion, harnessSources, adapterLocks, listedSources };
 })();
 
 const m_agent_main_ts = (() => {
 const { UsageError } = m_bridge_forwarding_ts;
 const { withOwnDescriptors, parseCli, connectCommand, statusCommand, disconnectCommand, signInCommand, checkCommand, installCommand, defaultDataDir, defaultDeps, usage } = m_agent_cli_ts;
 const { buildCatalogue } = m_agent_catalogue_ts;
-const { harnessSources, listedSources, runnerVersion } = m_agent_generated_ts;
+const { adapterLocks, harnessSources, listedSources, runnerVersion } = m_agent_generated_ts;
 const { runProxy } = m_agent_proxy_ts;
 const { createOut } = m_agent_ui_ts;
 const { ApiError, CertificateError } = m_agent_api_ts;
@@ -6498,7 +6880,7 @@ const { ApiError, CertificateError } = m_agent_api_ts;
                                                      
                                                                                                                                                                                            
                                                 
-                                                                              
+                                                                                            
                                       
                                     
                                                       
@@ -6534,7 +6916,7 @@ async function run(argv          )                  {
   const out = createOut();
   const dataDir = args.dataDir ?? defaultDataDir(process.platform, process.env);
   const catalogue = withOwnDescriptors(buildCatalogue(listedSources, "listed", buildCatalogue(harnessSources)), dataDir, (text) => out.warn(text));
-  const deps = defaultDeps(out, dataDir, catalogue, runnerVersion, proxyCommand());
+  const deps = { ...defaultDeps(out, dataDir, catalogue, runnerVersion, proxyCommand()), adapterLocks };
   out.say(`squid-agent ${runnerVersion}`);
 
   if (args.command === "status") return statusCommand(args, deps);

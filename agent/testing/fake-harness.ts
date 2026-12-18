@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 type Step = Record<string, any>;
 type Turn = { when?: string; once?: boolean; steps: Step[] };
-type Script = { log: string; store: string; loadSession?: boolean; hang?: string; rejectStdio?: boolean; needsLogin?: boolean; loginFails?: boolean; mcpAtStart?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; turns: Turn[] };
+type Script = { log: string; store: string; loadSession?: boolean; hang?: string; rejectStdio?: boolean; needsLogin?: boolean; loginFails?: boolean; mcpAtStart?: boolean; stray?: boolean; ignoreTerm?: boolean; stderrAtStart?: string; authError?: boolean; failNew?: { code: number; message: string }; failNewWhenEnv?: string; failPromptWhenEnv?: string; failNewNth?: number; failPromptNth?: number; turns: Turn[] };
 
 const argv = process.argv.slice(2);
 const script: Script = JSON.parse(readFileSync(argv[argv.indexOf("--script") + 1], "utf8"));
@@ -40,6 +40,17 @@ function saveStore(): void {
 
 function loadStore(): Record<string, any> {
   return existsSync(storePath()) ? JSON.parse(readFileSync(storePath(), "utf8")) : {};
+}
+
+// The nth call of a kind over all the processes of one test fails (a counter kept in the script's store folder).
+function isNth(kind: string, nth: number | undefined): boolean {
+  if (nth === undefined) return false;
+
+  mkdirSync(script.store, { recursive: true });
+  const file = join(script.store, `count-${kind}`);
+  const count = (existsSync(file) ? Number(readFileSync(file, "utf8")) : 0) + 1;
+  writeFileSync(file, String(count));
+  return count === nth;
 }
 
 const homeArg = argv.includes("--isolated") ? argv[argv.indexOf("--isolated") + 1] : undefined;
@@ -337,6 +348,8 @@ const sessionResult = (sessionId: string) => ({ sessionId, models: { availableMo
 
 async function newSession(id: unknown, params: any): Promise<void> {
   if (script.authError || !signedIn()) return send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Authentication required" } });
+  if (script.failNewWhenEnv && process.env[script.failNewWhenEnv]) return send({ jsonrpc: "2.0", id, error: { code: -32603, message: "Internal error" } });
+  if (isNth("new", script.failNewNth)) return send({ jsonrpc: "2.0", id, error: { code: -32603, message: "Internal error" } });
   if (script.failNew) return send({ jsonrpc: "2.0", id, error: script.failNew });
 
   const sessionId = `sess-${Math.random().toString(16).slice(2, 10)}`;
@@ -371,6 +384,8 @@ function handle(message: any): void {
 
   if (message.method === "session/new") return void newSession(message.id, message.params);
   if (message.method === "session/load") return void load(message.id, message.params);
+  if (message.method === "session/prompt" && script.failPromptWhenEnv && process.env[script.failPromptWhenEnv]) return send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Internal error" } });
+  if (message.method === "session/prompt" && isNth("prompt", script.failPromptNth)) return send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Internal error" } });
   if (message.method === "session/prompt") return void prompt(message.id, message.params);
 
   if (message.method === "session/cancel") {

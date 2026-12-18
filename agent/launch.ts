@@ -3,7 +3,7 @@
 // One place for the session pool, the readiness probe and the safety check, so all three start the harness the same way.
 
 import { homedir } from "node:os";
-import { adapterEntry } from "./adapters.ts";
+import { adapterEntry, isBundledTool } from "./adapters.ts";
 import { launchSpec, writeHarnessFiles, type Descriptor } from "./catalogue.ts";
 import { harnessEnvironment } from "./env.ts";
 import { harnessHomeOf } from "./workdir.ts";
@@ -14,7 +14,7 @@ export type LaunchOptions = { dataDir: string; env: Record<string, string | unde
 export function buildLaunch(options: LaunchOptions): Launch {
   const { descriptor, executable } = options;
   const home = harnessHomeOf(options.dataDir, descriptor.id);
-  const spec = launchSpec(descriptor, executable, home);
+  const spec = launchSpec(descriptor, executable, home, isBundledTool(options.dataDir, descriptor, executable));
   const env = { ...harnessEnvironment(options.env, descriptor.envPass), ...spec.env };
   writeHarnessFiles(descriptor, home, executable, { realHome: options.env.HOME ?? homedir() });
 

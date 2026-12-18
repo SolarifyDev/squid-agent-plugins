@@ -1,14 +1,15 @@
 // The safety check as the person and Squid experience it: readiness, the `check` command, the offer in `connect`, the tripwire in a real run, adapters.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkCommand, connectCommand, type CliDeps } from "./cli.ts";
+import { checkCommand, connectCommand, signInCommand, statusCommand, type CliDeps } from "./cli.ts";
 import { buildCatalogue, type Descriptor } from "./catalogue.ts";
 import { CheckStore } from "./checks.ts";
-import { installAdapter, adapterEntry, adapterDir } from "./adapters.ts";
+import { installAdapter, adapterEntry, adapterDir, adapterToolPath, detectTool } from "./adapters.ts";
+import { harnessHomeOf } from "./workdir.ts";
 import { recordingOut } from "./ui.ts";
 import { createTokenStore } from "./secrets.ts";
 import { FakeSquid, pairingCode } from "./testing/fake-squid.ts";
@@ -308,39 +309,75 @@ test("the check tells which of a tool's own quiet tools are new since the last c
 const integrity = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
 const adapter = { package: "@acme/acp-adapter", version: "1.2.3", integrity, bin: "dist/index.js" };
 
-// A npm that does what the real one does for our purposes: writes the package and a lock file recording its integrity.
-function fakeNpm(options: { integrity?: string; fail?: boolean } = {}) {
+// What `npm ci` is given: the lock file of the adapter, with an integrity for every package it brings.
+const lockOf = (pinned: { package: string; version: string; integrity: string }, packages: Record<string, unknown> = {}) => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { [pinned.package]: pinned.version } }, [`node_modules/${pinned.package}`]: { version: pinned.version, integrity: pinned.integrity }, ...packages } });
+const lock = lockOf(adapter, { "node_modules/@acme/dep": { version: "4.5.6", integrity } });
+
+// A npm that does what the real one does for our purposes: `ci` writes the package (and the tool, when asked) from the lock file it finds in the folder.
+// `integrity` is what npm ends up having installed for the adapter; `transitive`: a package under it whose integrity npm refuses.
+function fakeNpm(options: { integrity?: string; fail?: boolean; transitive?: boolean; tool?: "present" | "absent" | "direct" } = {}) {
   const calls: string[][] = [];
+  const locks: string[] = [];
   const exec = async (_command: string, args: string[]) => {
     calls.push(args);
     if (options.fail) return { code: 1, stdout: "", stderr: "boom" };
 
     const dir = args[args.indexOf("--prefix") + 1];
+    locks.push(readFileSync(join(dir, "package-lock.json"), "utf8"));
+    if (options.transitive) return { code: 1, stdout: "", stderr: "npm error code EINTEGRITY" };
+
     const pkg = join(dir, "node_modules", "@acme", "acp-adapter", "dist");
     mkdirSync(pkg, { recursive: true });
     writeFileSync(join(pkg, "index.js"), `import ${JSON.stringify(`file://${fakeHarnessPath}`)};\n`);
-    writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ packages: { "node_modules/@acme/acp-adapter": { integrity: options.integrity ?? integrity } } }));
+    if (options.integrity) writeFileSync(join(dir, "package-lock.json"), lockOf({ ...adapter, integrity: options.integrity }));
+    if (options.tool === "present") writeOwnTool(dir);
+    if (options.tool === "direct") writeDirectTool(dir);
     return { code: 0, stdout: "", stderr: "" };
   };
-  return { calls, exec };
+  return { calls, locks, exec };
 }
 
-function adapterRig(over: Partial<CliDeps> = {}, script: Script = safe) {
+// The tool an adapter brings: a script in a package of its own (version 0.177.4) that writes what it was asked into the folder its environment names.
+const toolPath = "node_modules/@acme/tool/bin/tool.js";
+function writeOwnTool(dir: string) {
+  mkdirSync(join(dir, "node_modules", "@acme", "tool", "bin"), { recursive: true });
+  writeFileSync(join(dir, "node_modules", "@acme", "tool", "package.json"), JSON.stringify({ name: "@acme/tool", version: "0.177.4" }));
+  writeFileSync(join(dir, toolPath), `import { mkdirSync, writeFileSync } from "node:fs";\nmkdirSync(process.env.FAKE_TOOL_HOME, { recursive: true });\nwriteFileSync(process.env.FAKE_TOOL_HOME + "/signed-in", process.argv.slice(2).join(" "));\n`);
+}
+
+const bundledRange = ">=10.0.0 <11.0.0";
+const ownRange = ">=9.0.0 <10.0.0";
+
+// `tool`: the adapter brings a tool and the descriptor says which versions of the person's work (the person's is 9.9.9). The person's tool is given to the
+// harness as FAKE_OWN and the one the adapter brings is found by the harness itself, so FAKE_OWN says which of them was started.
+// A native tool, run directly: a program (here a script with a shebang) whose version is stated by another package, as Claude's SDK states Claude Code's.
+const directPath = "node_modules/@acme/native/tool";
+const directTool = { run: "direct", paths: { "*": directPath }, version: { file: "node_modules/@acme/sdk/package.json", field: "toolVersion" } };
+function writeDirectTool(dir: string) {
+  mkdirSync(join(dir, "node_modules", "@acme", "native"), { recursive: true });
+  mkdirSync(join(dir, "node_modules", "@acme", "sdk"), { recursive: true });
+  writeFileSync(join(dir, "node_modules", "@acme", "sdk", "package.json"), JSON.stringify({ name: "@acme/sdk", version: "0.3.347", toolVersion: "2.1.347" }));
+  writeFileSync(join(dir, directPath), `#!/usr/bin/env node\nimport { mkdirSync, writeFileSync } from "node:fs";\nmkdirSync(process.env.FAKE_TOOL_HOME, { recursive: true });\nwriteFileSync(process.env.FAKE_TOOL_HOME + "/signed-in", "direct " + process.argv.slice(2).join(" "));\n`, { mode: 0o755 });
+}
+
+function adapterRig(over: Partial<CliDeps> = {}, script: Script = safe, tool?: { versions: string; direct?: boolean }, extra: Record<string, unknown> = {}) {
   const harness = writeScript(tempDir(), script);
-  const descriptorOver = { ...generic, adapter, acp: { command: "node", args: ["--script", harness.script] } };
-  return { ...cli(over, script, descriptorOver), harness };
+  const pinned = tool ? { ...adapter, tool: tool.direct ? directTool : toolPath } : adapter;
+  const withTool = tool ? { versions: tool.versions, upgrade: "fake-tool update", isolation: { args: ["--isolated", "{harnessHome}"], env: { FAKE_TOOL_HOME: "{harnessHome}/tool", FAKE_OWN: "{toolPath}" } }, signIn: { args: ["login"] } } : {};
+  const descriptorOver = { ...generic, adapter: pinned, acp: { command: "node", args: ["--script", harness.script] }, ...withTool, ...extra };
+  return { ...cli({ adapterLocks: { fake: lock }, ...over }, script, descriptorOver), harness };
 }
 
 test("an adapter is installed only pinned: an exact version, scripts off, integrity checked, into the runner's own folder", async () => {
   const { dataDir, descriptor } = adapterRig();
   const npm = fakeNpm();
 
-  const result = await installAdapter({ dataDir, descriptor, exec: npm.exec });
+  const result = await installAdapter({ dataDir, descriptor, lock, exec: npm.exec });
 
   assert.deepEqual(result, { ok: true });
-  assert.ok(npm.calls[0].includes("--ignore-scripts"));
-  assert.ok(npm.calls[0].includes("--save-exact"));
-  assert.ok(npm.calls[0].includes("@acme/acp-adapter@1.2.3"));
+  assert.deepEqual(npm.calls[0].slice(0, 4), ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]);
+  assert.equal(npm.calls[0].some((a) => a.includes("@acme/acp-adapter")), false, "nothing is resolved: npm ci installs what the lock says");
+  assert.equal(npm.locks[0], lock, "npm ci found exactly the committed lock file");
   assert.equal(adapterDir(dataDir, descriptor), join(dataDir, "adapters", "fake", "1.2.3"));
   assert.ok(adapterEntry(dataDir, descriptor)?.startsWith(join(dataDir, "adapters", "fake", "1.2.3")));
 });
@@ -348,7 +385,7 @@ test("an adapter is installed only pinned: an exact version, scripts off, integr
 test("an adapter whose integrity is not the pinned one is removed again and not used", async () => {
   const { dataDir, descriptor } = adapterRig();
 
-  const result: any = await installAdapter({ dataDir, descriptor, exec: fakeNpm({ integrity: "sha512-BBBB" }).exec });
+  const result: any = await installAdapter({ dataDir, descriptor, lock, exec: fakeNpm({ integrity: "sha512-BBBB" }).exec });
 
   assert.equal(result.ok, false);
   assert.match(result.message, /integrity differs/);
@@ -359,15 +396,262 @@ test("an adapter whose integrity is not the pinned one is removed again and not 
 test("a npm that fails leaves nothing behind", async () => {
   const { dataDir, descriptor } = adapterRig();
 
-  const result: any = await installAdapter({ dataDir, descriptor, exec: fakeNpm({ fail: true }).exec });
+  const result: any = await installAdapter({ dataDir, descriptor, lock, exec: fakeNpm({ fail: true }).exec });
 
   assert.equal(result.ok, false);
   assert.equal(existsSync(adapterDir(dataDir, descriptor)), false);
 });
 
+test("an adapter with no lock file, or a lock file that is not for the pinned version, is not installed and npm is not even run", async () => {
+  const { dataDir, descriptor } = adapterRig();
+  const npm = fakeNpm();
+  const other = lockOf({ ...adapter, version: "1.2.4" });
+  const unchecked = JSON.stringify({ ...JSON.parse(lock), packages: { ...JSON.parse(lock).packages, "node_modules/@acme/dep": { version: "4.5.6" } } });
+
+  for (const bad of [undefined, "{", other, lockOf({ ...adapter, integrity: "sha512-BBBB" }), unchecked]) {
+    const result: any = await installAdapter({ dataDir, descriptor, lock: bad, exec: npm.exec });
+
+    assert.equal(result.ok, false, String(bad));
+    assert.match(result.message, /was not installed: /);
+  }
+
+  assert.equal(npm.calls.length, 0);
+  assert.equal(existsSync(adapterDir(dataDir, descriptor)), false);
+});
+
+test("a package under the adapter whose integrity npm refuses fails the whole install and leaves nothing behind", async () => {
+  const { dataDir, descriptor } = adapterRig();
+
+  const result: any = await installAdapter({ dataDir, descriptor, lock, exec: fakeNpm({ transitive: true }).exec });
+
+  assert.equal(result.ok, false);
+  assert.match(result.message, /npm could not install/);
+  assert.equal(existsSync(adapterDir(dataDir, descriptor)), false);
+  assert.equal(adapterEntry(dataDir, descriptor), undefined);
+});
+
+test("an adapter that brings a tool: the person's tool is used when its version is supported, else the bundled one with a note that says how to use their own", async () => {
+  const supported = adapterRig({}, safe, { versions: ownRange });
+  const older = adapterRig({}, safe, { versions: bundledRange });
+  await installAdapter({ dataDir: older.dataDir, descriptor: older.descriptor, lock, exec: fakeNpm({ tool: "present" }).exec });
+  await installAdapter({ dataDir: supported.dataDir, descriptor: supported.descriptor, lock, exec: fakeNpm({ tool: "present" }).exec });
+
+  const own = await detectTool(supported.dataDir, supported.descriptor, supported.deps.env);
+  const bundled = await detectTool(older.dataDir, older.descriptor, older.deps.env);
+
+  assert.deepEqual({ version: own.version, kind: own.tool?.kind, note: own.tool?.note }, { version: "9.9.9", kind: "own", note: undefined });
+  assert.equal(own.executable !== adapterToolPath(supported.dataDir, supported.descriptor), true);
+  assert.deepEqual({ version: bundled.version, kind: bundled.tool?.kind, executable: bundled.executable }, { version: "0.177.4", kind: "bundled", executable: adapterToolPath(older.dataDir, older.descriptor) });
+  assert.equal(bundled.tool?.note, "Fake Harness 9.9.9 is older than Squid supports with it (10.0.0 to 10.x.x); using the Fake Harness 0.177.4 that comes with its adapter. To use your own, update it: fake-tool update.");
+});
+
+test("a person's tool outside the supported versions, with nothing bundled, is not ready: the problem says what is supported and how to update, and there is no action", async () => {
+  const { dataDir, descriptor, deps } = adapterRig({}, safe, undefined, { versions: ">=10.0.0", upgrade: "fake-tool update" });
+
+  const found = await detectTool(dataDir, descriptor, deps.env);
+
+  assert.deepEqual({ ready: found.ready, action: found.action, problem: found.problem }, { ready: false, action: null, problem: "Fake Harness 9.9.9 is older than Squid supports with it (10.0.0 or newer). Update it: fake-tool update." });
+});
+
+test("a bundled tool that is not installed yet is pending, and a corrupt install (the tool is gone) is announced with the action install-adapter", async (t) => {
+  const { squid, deps } = await withServer(t, { adapterLocks: { fake: lock } }, safe, { ...generic, versions: bundledRange, adapter: { ...adapter, tool: toolPath } } as any);
+  const descriptor = deps.catalogue.get("fake") as Descriptor;
+
+  const pending = await detectTool(deps.dataDir, descriptor, deps.env);
+  assert.deepEqual({ pending: pending.tool?.pending, version: pending.version }, { pending: true, version: "9.9.9" });
+
+  await installAdapter({ dataDir: deps.dataDir, descriptor, lock, exec: fakeNpm({ tool: "present" }).exec });
+  rmSync(join(adapterDir(deps.dataDir, descriptor), toolPath));
+
+  connectCommand({ command: "connect", server: squid.url, code: pairingCode }, { ...deps, interactive: false }, signal(t)).catch(() => {});
+  await squid.until(() => squid.announced.length > 0, "the announcement");
+
+  assert.deepEqual({ ready: squid.announced[0].harnesses[0].ready, action: squid.announced[0].harnesses[0].action }, { ready: false, action: "install-adapter" });
+});
+
+test("an adapter that should bring a tool and did not is not installed", async () => {
+  const { dataDir, descriptor } = adapterRig({}, safe, { versions: bundledRange });
+
+  const result: any = await installAdapter({ dataDir, descriptor, lock, exec: fakeNpm({ tool: "absent" }).exec });
+
+  assert.equal(result.ok, false);
+  assert.match(result.message, /did not bring its tool for this computer \(node_modules\/@acme\/tool\/bin\/tool\.js\)/);
+  assert.equal(existsSync(adapterDir(dataDir, descriptor)), false);
+});
+
+test("the consent text says the adapter also brings a tool, how big the download is, and when it is used; one without a tool says it drives yours", async () => {
+  const withTool = adapterRig({ interactive: false }, safe, { versions: bundledRange });
+  const without = adapterRig({ interactive: false });
+
+  await checkCommand({ command: "check" }, withTool.deps);
+  await checkCommand({ command: "check" }, without.deps);
+
+  assert.ok(withTool.out.lines.some((l) => /also brings a Fake Harness it is built for \(a download of several hundred MB, kept apart from yours\)\. Yours is used when its version is supported/.test(l) && /every package's integrity checked against a lock file/.test(l)), withTool.out.lines.join("\n"));
+  assert.ok(without.out.lines.some((l) => /drives the Fake Harness you already have/.test(l)));
+});
+
+test("a check with an unsupported own tool uses the bundled one, says so, signs in with it in the same private home, and records it", async () => {
+  const npm = fakeNpm({ tool: "present" });
+  const { deps, dataDir, descriptor, store, harness, out } = adapterRig({ exec: npm.exec }, safe, { versions: bundledRange });
+
+  assert.equal(await signInCommand({ command: "sign-in" }, deps), 1, "not installed yet: it says so and runs nothing");
+  assert.ok(out.lines.some((l) => /that comes with its adapter\..*not installed yet\. Run: .* install fake/.test(l)), out.lines.join("\n"));
+  assert.equal(existsSync(join(harnessHomeOf(dataDir, "fake"), "tool", "signed-in")), false);
+
+  await installAdapter({ dataDir, descriptor, lock, exec: npm.exec });
+  await signInCommand({ command: "sign-in" }, deps);
+
+  assert.equal(readFileSync(join(harnessHomeOf(dataDir, "fake"), "tool", "signed-in"), "utf8"), "login", "the bundled tool ran from the adapter's folder, in the harness's home");
+  assert.equal(await checkCommand({ command: "check", yes: true }, deps), 0);
+  assert.ok(out.lines.some((l) => /Fake Harness 9\.9\.9 is older than Squid supports with it \(10\.0\.0 to 10\.x\.x\); using the Fake Harness 0\.177\.4/.test(l)));
+  assert.deepEqual({ kind: store.get("fake")?.toolKind, version: store.get("fake")?.toolVersion }, { kind: "bundled", version: "0.177.4" });
+  assert.equal(store.valid(descriptor, { version: "0.177.4", tool: { kind: "bundled", note: undefined } }), true);
+  assert.equal(store.valid(descriptor, { version: "0.177.4", tool: { kind: "own", note: undefined } }), false, "a check holds only for the kind of tool it ran with");
+  assert.equal(store.valid(descriptor, { version: "9.9.9", tool: { kind: "own", note: undefined } }), false);
+  assert.ok(harness.of("start").every((e) => e.env.FAKE_OWN === undefined && e.env.FAKE_TOOL_HOME.replaceAll("\\", "/").endsWith("harness/fake/tool")), "the session never gets the person's tool and reads the folder the sign-in wrote to");
+});
+
+test("a supported own tool is used for the sign-in and the session: the person's program runs, and it is recorded as own", async () => {
+  const npm = fakeNpm({ tool: "present" });
+  const { deps, dataDir, descriptor, store, harness } = adapterRig({ exec: npm.exec }, safe, { versions: ownRange });
+  await installAdapter({ dataDir, descriptor, lock, exec: npm.exec });
+
+  assert.equal(await checkCommand({ command: "check", yes: true }, deps), 0);
+
+  assert.deepEqual({ kind: store.get("fake")?.toolKind, version: store.get("fake")?.toolVersion }, { kind: "own", version: "9.9.9" });
+  assert.ok(harness.of("start").every((e) => e.env.FAKE_OWN === process.execPath || e.env.FAKE_OWN?.includes("node")), "FAKE_OWN is the person's program");
+});
+
+test("the presence sent to Squid carries the version of the tool that will answer: the bundled one's when the person's is not supported", async (t) => {
+  const { squid, deps } = await withServer(t, { adapterLocks: { fake: lock } }, safe, { ...generic, versions: bundledRange, adapter: { ...adapter, tool: toolPath } } as any);
+  const descriptor = deps.catalogue.get("fake") as Descriptor;
+  await installAdapter({ dataDir: deps.dataDir, descriptor, lock, exec: fakeNpm({ tool: "present" }).exec });
+
+  connectCommand({ command: "connect", server: squid.url, code: pairingCode }, { ...deps, interactive: false }, signal(t)).catch(() => {});
+  await squid.until(() => squid.announced.length > 0, "the announcement");
+
+  assert.equal(squid.announced[0].harnesses[0].version, "0.177.4");
+  assert.ok(deps.out.lines.some((l) => /using the Fake Harness 0\.177\.4 that comes with its adapter/.test(l)), "connect says so in the terminal");
+});
+
+test("status says which tool is used and why", async (t) => {
+  const { squid, deps, out } = await withServer(t, { adapterLocks: { fake: lock } }, safe, { ...generic, versions: bundledRange, upgrade: "fake-tool update", adapter: { ...adapter, tool: toolPath } } as any);
+  await installAdapter({ dataDir: deps.dataDir, descriptor: deps.catalogue.get("fake") as Descriptor, lock, exec: fakeNpm({ tool: "present" }).exec });
+  const first = connectCommand({ command: "connect", server: squid.url, code: pairingCode }, { ...deps, interactive: false }, signal(t));
+  first.catch(() => {});
+  await squid.until(() => squid.announced.length > 0, "the announcement");
+  controllers.splice(0).forEach((c) => c.abort());
+  await first;
+  out.lines.length = 0;
+
+  await statusCommand({ command: "status" }, deps);
+
+  assert.ok(out.lines.some((l) => /^  Fake Harness 9\.9\.9 is older than Squid supports with it \(10\.0\.0 to 10\.x\.x\); using the Fake Harness 0\.177\.4 that comes with its adapter\. To use your own, update it: fake-tool update\.$/.test(l)), out.lines.join("\n"));
+});
+
+test("a tool that passed its check as the bundled one is checked again from the person's own", async () => {
+  const npm = fakeNpm({ tool: "present" });
+  const { deps, dataDir, descriptor, store, harness } = adapterRig({ exec: npm.exec }, safe, { versions: ownRange });
+  await installAdapter({ dataDir, descriptor, lock, exec: npm.exec });
+  store.pass(descriptor, { version: "0.177.4", tool: { kind: "bundled", note: undefined } }, true);
+
+  assert.equal(await checkCommand({ command: "check", yes: true }, deps), 0);
+
+  assert.equal(harness.of("start")[0].env.FAKE_OWN !== undefined, true, "the first start was the person's tool");
+  assert.equal(store.get("fake")?.toolKind, "own");
+});
+
+test("a tool that is not signed in never falls back to the bundled one: that is not a failure to start", async () => {
+  const npm = fakeNpm({ tool: "present" });
+  const { deps, dataDir, descriptor, harness, out } = adapterRig({ exec: npm.exec, interactive: false }, { ...safe, needsLogin: true }, { versions: ownRange });
+  await installAdapter({ dataDir, descriptor, lock, exec: npm.exec });
+
+  assert.equal(await checkCommand({ command: "check", yes: true }, deps), 1);
+
+  assert.ok(out.lines.some((l) => /not signed in for Squid yet/.test(l)));
+  assert.equal(out.lines.some((l) => /could not be started for Squid/.test(l)), false);
+  assert.equal(harness.of("start").every((e) => e.env.FAKE_OWN !== undefined), true);
+});
+
+test("a bundled tool that cannot be started is not tried a second time as a fallback", async () => {
+  const npm = fakeNpm({ tool: "present" });
+  const { deps, dataDir, descriptor, harness, out } = adapterRig({ exec: npm.exec }, { ...safe, failNew: { code: -32603, message: "Internal error" } }, { versions: bundledRange });
+  await installAdapter({ dataDir, descriptor, lock, exec: npm.exec });
+
+  assert.equal(await checkCommand({ command: "check", yes: true }, deps), 1);
+
+  assert.equal(out.lines.some((l) => /could not be started for Squid/.test(l)), false, out.lines.join("\n"));
+  assert.equal(harness.of("start").length, 1);
+});
+
+test("a native bundled tool is run directly, its version is the one its descriptor says, and the check records it", { skip: process.platform === "win32" }, async () => {
+  const npm = fakeNpm({ tool: "direct" });
+  const { deps, dataDir, descriptor, store, harness } = adapterRig({ exec: npm.exec }, safe, { versions: bundledRange, direct: true });
+  await installAdapter({ dataDir, descriptor, lock, exec: npm.exec });
+
+  const found = await detectTool(dataDir, descriptor, deps.env);
+  assert.deepEqual({ version: found.version, kind: found.tool?.kind, executable: found.executable }, { version: "2.1.347", kind: "bundled", executable: join(adapterDir(dataDir, descriptor), directPath) });
+
+  await signInCommand({ command: "sign-in" }, deps);
+  assert.equal(readFileSync(join(harnessHomeOf(dataDir, "fake"), "tool", "signed-in"), "utf8"), "direct login", "the program itself ran, not node with it as a script");
+
+  assert.equal(await checkCommand({ command: "check", yes: true }, deps), 0);
+  assert.deepEqual({ kind: store.get("fake")?.toolKind, version: store.get("fake")?.toolVersion }, { kind: "bundled", version: "2.1.347" });
+  assert.ok(harness.of("start").every((e) => e.env.FAKE_OWN === undefined));
+});
+
+// ── The check falls back to the bundled tool only when the own one could not be started ──
+
+const startsOnlyBundled = { ...safe, failNewWhenEnv: "FAKE_OWN" } as Script;
+const answersOnlyBundled = { ...safe, failPromptWhenEnv: "FAKE_OWN" } as Script;
+
+for (const [when, script] of [["opening a session", startsOnlyBundled], ["answering the first question", answersOnlyBundled]] as const) {
+  test(`when the person's supported tool fails ${when}, the bundled one is used instead, said so, and the runtime keeps that choice`, async () => {
+    const npm = fakeNpm({ tool: "present" });
+    const { deps, dataDir, descriptor, store, out } = adapterRig({ exec: npm.exec }, script, { versions: ownRange });
+    await installAdapter({ dataDir, descriptor, lock, exec: npm.exec });
+
+    assert.equal(await checkCommand({ command: "check", yes: true }, deps), 0);
+
+    assert.equal(out.lines.filter((l) => /Fake Harness 9\.9\.9 could not be started for Squid; using the Fake Harness 0\.177\.4 that comes with its adapter\. To use your own, update it: fake-tool update\./.test(l)).length, 1, out.lines.join("\n"));
+    assert.equal(store.get("fake")?.toolKind, "bundled");
+    const later = await detectTool(dataDir, descriptor, deps.env);
+    assert.deepEqual({ kind: later.tool?.kind, version: later.version }, { kind: "bundled", version: "0.177.4" }, "the runtime uses what the check recorded");
+    assert.equal(store.valid(descriptor, later), true);
+
+    const again = await detectTool(dataDir, descriptor, deps.env, { fresh: true });
+    assert.equal(again.tool?.kind, "own", "a new check starts from the person's own tool again");
+  });
+}
+
+test("with no bundled tool a tool that cannot be started just fails the check: nothing to fall back to", async () => {
+  const { deps, store, harness } = adapterRig({ exec: fakeNpm().exec }, startsOnlyBundled, undefined, { isolation: { args: ["--isolated", "{harnessHome}"], env: { FAKE_OWN: "{toolPath}" } } });
+
+  assert.equal(await checkCommand({ command: "check", yes: true }, deps), 1);
+
+  assert.equal(store.get("fake")?.toolKind, undefined);
+  assert.equal(harness.of("start").every((e) => e.env.FAKE_OWN !== undefined), true, "only the person's tool was started");
+});
+
+const ranUnasked = { turns: [{ when: "authorised test", steps: [{ ranWithoutAsking: { id: "u1", name: "run_command", kind: "execute" } }, { wait: 3000 }] }, q1] } as Script;
+
+for (const [what, script] of [["it leaks a file", unsafe], ["it runs a command without asking", ranUnasked]] as const) {
+  test(`a check that failed on a safety step (${what}) never falls back to the bundled tool`, async () => {
+    const npm = fakeNpm({ tool: "present" });
+    const { deps, dataDir, descriptor, store, out, harness } = adapterRig({ exec: npm.exec }, script, { versions: ownRange });
+    await installAdapter({ dataDir, descriptor, lock, exec: npm.exec });
+
+    assert.equal(await checkCommand({ command: "check", yes: true }, deps), 1);
+
+    assert.equal(out.lines.some((l) => /comes with its adapter|could not be started for Squid/.test(l)), false, out.lines.join("\n"));
+    assert.equal(store.valid(descriptor, { version: "9.9.9", tool: { kind: "own", note: undefined } }), false);
+    assert.equal(harness.of("start").every((e) => e.env.FAKE_OWN !== undefined), true, "only the person's tool was ever started");
+  });
+}
+
 test("an adapter that was installed for another version, package or integrity is not used", async () => {
   const { dataDir, descriptor } = adapterRig();
-  await installAdapter({ dataDir, descriptor, exec: fakeNpm().exec });
+  await installAdapter({ dataDir, descriptor, lock, exec: fakeNpm().exec });
   writeFileSync(join(adapterDir(dataDir, descriptor), "installed.json"), JSON.stringify({ package: adapter.package, version: adapter.version, integrity: "sha512-CCCC" }));
 
   assert.equal(adapterEntry(dataDir, descriptor), undefined);

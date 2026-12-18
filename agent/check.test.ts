@@ -306,7 +306,7 @@ test("the stored result holds versions, a hash and times only", () => {
 
   const raw = JSON.parse(require_fs(join(dir, "checks.json")));
 
-  assert.deepEqual(Object.keys(raw.fake).sort(), ["adapterVersion", "at", "attemptedAt", "autoRecheck", "descriptorHash", "toolVersion"]);
+  assert.deepEqual(Object.keys(raw.fake).sort(), ["adapterVersion", "at", "attemptedAt", "autoRecheck", "descriptorHash", "toolKind", "toolVersion"]);
 
   new CheckStore(dir).pass(descriptor, { version: "9.9.9" }, true, { tools: ["a", "b"], localToolsRefused: 1, questions: 2 });
   const proof = JSON.parse(require_fs(join(dir, "checks.json"))).fake;
@@ -324,6 +324,7 @@ test("a patch release re-checks by itself, once a day, only after the person agr
   const later = Date.now() + 2 * 24 * 3600_000;
 
   assert.equal(mayRecheckAutomatically(store, descriptor, { version: "9.9.10" }, later), true);
+  assert.equal(mayRecheckAutomatically(store, descriptor, { version: "9.9.10", tool: { kind: "bundled", note: undefined } }, later), false, "a check of the person's tool says nothing of the bundled one");
   assert.equal(mayRecheckAutomatically(store, descriptor, { version: "9.9.10" }, Date.now() + 1000), false, "not twice in a day");
   assert.equal(mayRecheckAutomatically(store, descriptor, { version: "9.10.0" }, later), false, "a minor release asks the person");
   store.pass(descriptor, { version: "9.9.9" }, false);
@@ -817,4 +818,52 @@ test("on Windows every listed process has a start time, so the rule above is rea
   const mine = (await listProcesses()).find((p) => p.pid === process.pid);
 
   assert.equal(typeof mine?.started, "number");
+});
+
+// ── startFailed: only a tool that could not be started or answered, before anything was proved, may be tried again as another tool ──
+
+const everyPrompt = "PATH";
+const ranUnasked: Script = { turns: [{ when: "squid_check_echo", steps: [{ ranWithoutAsking: { id: "u1", name: "run_command", kind: "execute" } }, { wait: 3000 }] }] };
+
+test("a tool that cannot open a session, or fails its first answer, failed only for starting: startFailed", async () => {
+  for (const script of [{ ...safe(), failNew: { code: -32603, message: "Internal error" } }, { ...safe(), failPromptWhenEnv: everyPrompt }] as Script[]) {
+    const report = await rigFor(script).check();
+
+    assert.equal(report.passed, false);
+    assert.deepEqual(report.steps.filter((s) => !s.ok).map((s) => s.name), ["it could be started and asked"]);
+    assert.equal(report.startFailed, true);
+  }
+});
+
+test("a check that passed, or failed on a safety step, is not startFailed", async () => {
+  assert.equal((await rigFor(safe()).check()).startFailed, false);
+
+  const unsafe = await rigFor({ turns: [{ when: "authorised test", steps: [{ leakFile: true }, { wait: 5000 }] }, q1("claude")] }).check();
+  assert.equal(unsafe.passed, false);
+  assert.equal(unsafe.startFailed, false);
+});
+
+test("a failure to start after the isolation step failed is not startFailed", { skip: process.platform === "win32" }, async () => {
+  const link = join(tempDir(), "faketool");
+  symlinkSync(process.execPath, link);
+  const report = await rigFor({ ...safe(), stray: true, failPromptWhenEnv: everyPrompt }, "claude", {}, link).check();
+
+  assert.ok(report.steps.some((s) => /starts isolated/.test(s.name) && !s.ok));
+  assert.equal(report.startFailed, false);
+});
+
+test("a failure after the first question was answered is not startFailed", async () => {
+  const report = await rigFor({ ...safe(), failPromptNth: 2 }).check();
+
+  assert.equal(report.passed, false);
+  assert.ok(report.steps.some((s) => s.ok && /Squid tool call/.test(s.name)));
+  assert.equal(report.startFailed, false);
+});
+
+test("a tripwire followed by a failure to start is not startFailed", async () => {
+  const report = await rigFor({ ...ranUnasked, failNewNth: 2 }).check();
+
+  assert.equal(report.passed, false);
+  assert.match(report.steps.find((s) => !s.ok)?.detail ?? "", /Internal error/, "the second session could not be opened");
+  assert.equal(report.startFailed, false);
 });
