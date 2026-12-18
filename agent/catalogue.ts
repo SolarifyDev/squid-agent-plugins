@@ -9,12 +9,15 @@ import { delimiter, dirname, join, isAbsolute, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { harnessEnvironment } from "./env.ts";
+import { parseVersions } from "./toolchoice.ts";
 
 // Where an adapter writes which server and tool a call is for, in fields a model cannot write; `toolName` (optional) is the value of the call's `name`.
 export type McpToolShape = { toolName: string | undefined; serverField: string; toolField: string };
 export type HarnessFile = { path: string; content: string };
 export type Action = "sign-in" | "check" | "install-adapter";
-export type Adapter = { package: string; version: string; integrity: string; bin: string };
+// `tool`: where, inside the adapter's install folder, the tool program the adapter package itself brings (a script, run by node). It is used only when the
+// person's own tool is not one of the descriptor's `versions`.
+export type Adapter = { package: string; version: string; integrity: string; bin: string; tool: string | undefined };
 
 // Known: written by us with what we learned about the tool. Listed: only how to find and start it (generated from the ACP registry).
 // Own: a file of the person's on this computer. The server can never add or change any of them.
@@ -42,12 +45,18 @@ export type Descriptor = {
   tripwire: { allowReadsUnderHome: boolean };
   capabilities: { loadSession: boolean; cancel: boolean; usage: boolean; endsTurnOnRejection: boolean };
   envPass: string[];
+  // The versions of the person's tool that work with this harness (">=1.2.3" or ">=1.2.3 <1.3.0"; for an adapter that brings its tool, written by scripts/adapter-locks.ts
+  // from the adapter's own dependency and kept in step by the generator), and the commands that update that tool, said to a person whose version is not one of them.
+  versions: string | undefined;
+  upgrade: string | undefined;
   adapter: Adapter | undefined;
   checked: { status: "live" | "docs"; version: string | undefined; docs: string | undefined } | undefined;
   source: unknown;
 };
 
-export type Detected = { id: string; displayName: string; ready: boolean; version: string | null; problem: string | null; executable: string | null; needsSignIn?: boolean; action?: Action | null };
+// `tool`: which tool will answer. "own": the person's. "bundled": the one the adapter brings (`pending` while the adapter is not installed yet); `executable` is then
+// that tool's own script and `version` its version. `note` says in plain words why, and how to get the person's own supported.
+export type Detected = { id: string; displayName: string; ready: boolean; version: string | null; problem: string | null; executable: string | null; needsSignIn?: boolean; action?: Action | null; tool?: { kind: "own" | "bundled"; note: string | undefined; pending?: boolean } };
 export type Catalogue = { get: (id: string) => Descriptor | undefined; all: () => Descriptor[] };
 
 const idPattern = /^[a-z][a-z0-9-]{0,39}$/;
@@ -109,6 +118,14 @@ function titleFormats(id: unknown, value: unknown): string[] {
   return formats;
 }
 
+function versionsOf(id: unknown, value: unknown): string {
+  try {
+    return (parseVersions(text(id, value, "versions")), value as string);
+  } catch (error) {
+    return fail(id, `"versions": ${(error as Error).message}`);
+  }
+}
+
 function parseAdapter(id: unknown, value: unknown): Adapter | undefined {
   if (value === undefined) return undefined;
 
@@ -117,7 +134,10 @@ function parseAdapter(id: unknown, value: unknown): Adapter | undefined {
   if (!/^sha512-[A-Za-z0-9+/=]+$/.test(integrity)) fail(id, `"adapter.integrity" must be an npm sha512 integrity`);
   if (!/^\d+\.\d+\.\d+$/.test(text(id, adapter.version, "adapter.version"))) fail(id, `"adapter.version" must be an exact version, never a range or a tag`);
 
-  return { package: text(id, adapter.package, "adapter.package"), version: adapter.version, integrity, bin: text(id, adapter.bin, "adapter.bin") };
+  const tool = adapter.tool === undefined ? undefined : text(id, adapter.tool, "adapter.tool");
+  if (tool !== undefined && (isAbsolute(tool) || /^([A-Za-z]:|[\\/])/.test(tool) || tool.split(/[\\/]/).includes(".."))) fail(id, `"adapter.tool" "${tool}" must stay inside the adapter's own folder`);
+
+  return { package: text(id, adapter.package, "adapter.package"), version: adapter.version, integrity, bin: text(id, adapter.bin, "adapter.bin"), tool };
 }
 
 function parseSystemPrompt(id: unknown, value: unknown): Descriptor["systemPrompt"] {
@@ -184,6 +204,8 @@ export function parseDescriptor(source: unknown, kind: Kind = "known"): Descript
     tripwire: { allowReadsUnderHome: tripwire.allowReadsUnderHome === true },
     capabilities: { loadSession: capabilities.loadSession !== false, cancel: capabilities.cancel !== false, usage: capabilities.usage !== false, endsTurnOnRejection: capabilities.endsTurnOnRejection === true },
     envPass: strings(id, object(id, raw.env ?? { pass: [] }, "env").pass ?? [], "env.pass"),
+    versions: raw.versions === undefined ? undefined : versionsOf(id, raw.versions),
+    upgrade: raw.upgrade === undefined ? undefined : text(id, raw.upgrade, "upgrade"),
     adapter: parseAdapter(id, raw.adapter),
     checked: checked && { status: checked.status, version: typeof checked.version === "string" ? checked.version : undefined, docs: typeof checked.docs === "string" ? checked.docs : undefined },
     source
@@ -219,12 +241,14 @@ function privateHomeEnv(harnessHome: string): Record<string, string> {
 export type Launch = { command: string; args: string[]; env: Record<string, string> };
 
 // The command, arguments and environment to start a harness's ACP server: its own arguments, then the ones that isolate it from the person's
-// settings and the ones that switch its local tools off. `toolPath` is the tool the person installed (an adapter must use it, not a second copy).
-export function launchSpec(descriptor: Descriptor, executable: string, harnessHome: string, toolPath: string = executable): Launch {
-  const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", toolPath);
-  const env = { ...(descriptor.isolation.privateHome ? privateHomeEnv(harnessHome) : {}), ...descriptor.isolation.env, ...descriptor.localTools.env };
+// settings and the ones that switch its local tools off. `toolPath` is the tool in use (an adapter must use it, not a second copy); when it is the one the
+// adapter brings (`bundled`) the adapter finds that itself, so what points it at a tool of the person's ({toolPath}) is left out.
+export function launchSpec(descriptor: Descriptor, executable: string, harnessHome: string, bundled = false): Launch {
+  const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", executable);
+  const all = { ...(descriptor.isolation.privateHome ? privateHomeEnv(harnessHome) : {}), ...descriptor.isolation.env, ...descriptor.localTools.env };
+  const env = Object.entries(all).filter(([, value]) => !(bundled && value.includes("{toolPath}")));
 
-  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args, ...descriptor.localTools.args].map(fill), env: Object.fromEntries(Object.entries(env).map(([name, value]) => [name, fill(value)])) };
+  return { command: executable, args: [...descriptor.acp.args, ...descriptor.isolation.args, ...descriptor.localTools.args].map(fill), env: Object.fromEntries(env.map(([name, value]) => [name, fill(value)])) };
 }
 
 // Writes the settings files a descriptor wants in the harness's own directory (to switch local tools off, for instance). Always inside it.
@@ -269,12 +293,16 @@ export function writeHarnessFiles(descriptor: Descriptor, harnessHome: string, t
   linkKeychains(harnessHome, home);
 }
 
-// The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none.
-export function signInSpec(descriptor: Descriptor, executable: string, harnessHome: string): { command: string; args: string[]; env: Record<string, string> } | undefined {
+// The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none. It runs the tool that will be used, so what
+// it saves is what the session reads; the tool an adapter brings (`bundled`) is a script, run by node.
+export function signInSpec(descriptor: Descriptor, executable: string, harnessHome: string, bundled = false): { command: string; args: string[]; env: Record<string, string> } | undefined {
   if (!descriptor.signIn) return undefined;
 
   const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", executable);
-  return { command: executable, args: descriptor.signIn.args.map(fill), env: launchSpec(descriptor, executable, harnessHome).env };
+  const args = descriptor.signIn.args.map(fill);
+  const env = launchSpec(descriptor, executable, harnessHome, bundled).env;
+
+  return bundled ? { command: process.execPath, args: [executable, ...args], env } : { command: executable, args, env };
 }
 
 // The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.

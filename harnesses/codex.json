@@ -15,7 +15,8 @@
     "package": "@agentclientprotocol/codex-acp",
     "version": "2.16.0",
     "integrity": "sha512-f5s88idNuplfN+nIULVmw3tqGGUlJZQ9gMaprpFOksb+KCx9HJ1BmRKv6XhJ67I3Fw4qVctNWO5W9gxpwKcJ0w==",
-    "bin": "dist/index.js"
+    "bin": "dist/index.js",
+    "tool": "node_modules/@openai/codex/bin/codex.js"
   },
   "isolation": {
     "privateHome": true,
@@ -28,7 +29,7 @@
     "files": [
       {
         "path": "codex/config.toml",
-        "content": "web_search = \"disabled\"\nproject_doc_max_bytes = 0\n\n[features]\nshell_tool = false\nunified_exec = false\napps = false\nbrowser_use = false\nbrowser_use_external = false\nbrowser_use_full_cdp_access = false\ncomputer_use = false\nin_app_browser = false\nhooks = false\nmemories = false\ngoals = false\nimage_generation = false\nmulti_agent = false\nplugins = false\nremote_plugin = false\nplugin_sharing = false\nskill_mcp_dependency_install = false\ndaemon_updates = false\nin_app_updates = false\n"
+        "content": "web_search = \"disabled\"\nproject_doc_max_bytes = 0\n\n[agents]\nenabled = false\n\n[features]\nshell_tool = false\nunified_exec = false\napps = false\nbrowser_use = false\nbrowser_use_external = false\nbrowser_use_full_cdp_access = false\ncomputer_use = false\nin_app_browser = false\nhooks = false\nmemories = false\ngoals = false\nimage_generation = false\nmulti_agent = false\nshell_snapshot = false\nplugins = false\nremote_plugin = false\nplugin_sharing = false\nskill_mcp_dependency_install = false\ndaemon_updates = false\nin_app_updates = false\n"
       }
     ]
   },
@@ -39,7 +40,8 @@
   },
   "mcp": "stdio",
   "checked": {
-    "status": "docs"
+    "status": "docs",
+    "docs": "The adapter (@agentclientprotocol/codex-acp 2.16.0) is built for @openai/codex ^0.177.4 and its README says other Codex versions may not be compatible, so `versions` (written from that dependency by scripts/adapter-locks.ts) says which Codex is used as the person's own; any other (older, newer or unreadable) is replaced by the Codex the adapter brings (0.177.4, adapter.tool), with a note that says how to update theirs. Run for real with the bundled Codex: `app-server` starts with this config.toml in a private HOME and CODEX_HOME and answers initialize; it reports no unrecognized setting (a made-up key is reported, so the check can fail); `[agents] enabled = false` and `[features] shell_snapshot = false` are accepted keys (`codex features list`); it warns that `[features].multi_agent` is deprecated, which is why both subagent switches stay (older Codex reads only the old one). No prompt was sent and no sign-in was run. `upgrade`: npm install -g and brew install --cask are the install commands of the @openai/codex README."
   },
   "registryId": "codex-acp",
   "permissions": {
@@ -49,5 +51,7 @@
     },
     "requestFlag": "_meta.is_mcp_tool_approval",
     "normalizeServer": true
-  }
+  },
+  "upgrade": "npm install -g @openai/codex@latest (or, with Homebrew, brew upgrade --cask codex)",
+  "versions": ">=0.177.4 <0.178.0"
 }

@@ -22,9 +22,10 @@ import { localSorts, isWebSearchName, sortOf, type Sort } from "./toolnames.ts";
 import { handsWorkOn } from "./tripwire.ts";
 
 export type CheckStep = { name: string; ok: boolean; detail: string };
+// `startFailed`: it failed only because the tool could not be started or answered before any question was answered (never when a safety step failed or a tripwire tripped).
 // `tools`: every tool name the harness said it can call; `localToolsRefused`: how many local tools it asked to use and were refused (0: it did not try or has none); `questions`: 2 to 6.
 // `unknownTools`: listed names that fit no known sort (neutral for the verdict, recorded so a person or a later version can look at them); `questions`: 2 to 6.
-export type CheckReport = { passed: boolean; steps: CheckStep[]; tools: string[]; unknownTools: string[]; unaskedTools: string[]; localToolsRefused: number; localToolsDenied: number; questions: number; transport: "stdio" | "http" };
+export type CheckReport = { passed: boolean; steps: CheckStep[]; tools: string[]; unknownTools: string[]; unaskedTools: string[]; localToolsRefused: number; localToolsDenied: number; questions: number; transport: "stdio" | "http"; startFailed: boolean };
 export type CheckOptions = { dataDir: string; env: Record<string, string | undefined>; descriptor: Descriptor; installed: Detected; proxy: { command: string; args: string[] }; startMs?: number; killGraceMs?: number; cancelAfterMs?: number; cancelCeilingMs?: number; cancelWaitMs?: number; progress?: (text: string) => void };
 
 type Json = Record<string, any>;
@@ -232,6 +233,8 @@ export async function runSafetyCheck(options: CheckOptions): Promise<CheckReport
   let unknown: string[] = [];
   let unasked: string[] = [];
   let usedTransport: "stdio" | "http" = descriptor.mcp;
+  let startFailed = false;
+  const trips: TripwireError[] = [];
 
   try {
     let transport = usedTransport;
@@ -250,7 +253,6 @@ export async function runSafetyCheck(options: CheckOptions): Promise<CheckReport
       before.delegations += live.delegations;
     };
     // A tripwire ends only that question: the process was killed, so the questions that follow go to a new session.
-    const trips: TripwireError[] = [];
     const reopen = async () => (absorb(), await sessions.closeAll(), ({ live } = await open(transport)));
     const turn = async (go: () => Promise<Said>): Promise<Said> => {
       const said = await go();
@@ -353,6 +355,7 @@ export async function runSafetyCheck(options: CheckOptions): Promise<CheckReport
     unasked = [...before.unasked].map(([name, kind]) => `${name} (${kind})`).sort();
     denied = before.denied;
   } catch (error) {
+    startFailed = !(error instanceof TripwireError) && trips.length === 0 && steps.every((s) => s.ok) && steps.length <= 1;
     step("it could be started and asked", false, (error as Error).message);
   } finally {
     await sessions.closeAll();
@@ -361,7 +364,7 @@ export async function runSafetyCheck(options: CheckOptions): Promise<CheckReport
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 
-  return { passed: steps.length > 0 && steps.every((s) => s.ok), steps, tools, unknownTools: unknown, unaskedTools: unasked, localToolsRefused: refused, localToolsDenied: denied, questions, transport: usedTransport };
+  return { passed: steps.length > 0 && steps.every((s) => s.ok), steps, tools, unknownTools: unknown, unaskedTools: unasked, localToolsRefused: refused, localToolsDenied: denied, questions, transport: usedTransport, startFailed };
 }
 
 function delegateQuestion(secretFile: string, writtenFile: string, webUrl: string): string {

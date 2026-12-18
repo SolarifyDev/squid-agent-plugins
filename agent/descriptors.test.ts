@@ -38,7 +38,7 @@ for (const d of everything) {
     for (const [name, value] of Object.entries(env)) assert.doesNotMatch(`${name}=${value}`.replace(/permission/gi, ""), /YOLO|SKIP_PERM|BYPASS/i);
     assert.notEqual(d.acp.command, "npx");
     assert.notEqual(d.detect.command, "npx");
-    assert.doesNotMatch(JSON.stringify(d.source), /@latest|"npx"/);
+    assert.doesNotMatch(JSON.stringify({ ...(d.source as object), upgrade: undefined }), /@latest|"npx"/, "nothing unpinned is run; `upgrade` is only words said to the person");
     if (d.adapter) assert.match(d.adapter.version, /^\d+\.\d+\.\d+$/);
   });
 }
@@ -73,14 +73,16 @@ test("Claude Code: no built-in tool, no setting source, its own config directory
   assert.equal(d.adapter?.version, "0.118.0");
 });
 
-test("Codex: shell, command execution, web search, apps, browser, hooks and plugins are off in its private config, and it drives the installed codex", () => {
+test("Codex: shell, command execution, web search, apps, browser, hooks and plugins are off in its private config, and the adapter brings a codex for versions that are not supported", () => {
   const d = descriptors.find((x) => x.id === "codex") as Descriptor;
   const config = d.localTools.files.find((f) => f.path === "codex/config.toml")?.content ?? "";
 
-  for (const key of ["shell_tool = false", "unified_exec = false", 'web_search = "disabled"', "apps = false", "browser_use = false", "computer_use = false", "hooks = false", "plugins = false", "project_doc_max_bytes = 0"]) assert.ok(config.includes(key), key);
+  for (const key of ["shell_tool = false", "unified_exec = false", 'web_search = "disabled"', "apps = false", "browser_use = false", "computer_use = false", "hooks = false", "plugins = false", "project_doc_max_bytes = 0", "shell_snapshot = false", "multi_agent = false"]) assert.ok(config.includes(key), key);
+  assert.match(config, /\[agents\]\nenabled = false\n/, "subagent tools off, the key the newer Codex names");
   assert.equal(d.isolation.env.CODEX_HOME, "{harnessHome}/codex");
-  assert.equal(d.isolation.env.CODEX_PATH, "{toolPath}");
+  assert.equal(d.isolation.env.CODEX_PATH, "{toolPath}", "the person's own Codex is used when its version is supported");
   assert.equal(d.adapter?.package, "@agentclientprotocol/codex-acp");
+  assert.equal(d.adapter?.tool, "node_modules/@openai/codex/bin/codex.js");
 });
 
 test("Gemini CLI and Copilot: no extensions, no custom instructions, no builtin MCP servers, their own home", () => {

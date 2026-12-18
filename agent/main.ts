@@ -4,7 +4,7 @@
 import { UsageError } from "../bridge/forwarding.ts";
 import { withOwnDescriptors, parseCli, connectCommand, statusCommand, disconnectCommand, signInCommand, checkCommand, installCommand, defaultDataDir, defaultDeps, usage } from "./cli.ts";
 import { buildCatalogue } from "./catalogue.ts";
-import { harnessSources, listedSources, runnerVersion } from "./generated.ts";
+import { adapterLocks, harnessSources, listedSources, runnerVersion } from "./generated.ts";
 import { runProxy } from "./proxy.ts";
 import { createOut } from "./ui.ts";
 import { ApiError, CertificateError } from "./api.ts";
@@ -40,7 +40,7 @@ async function run(argv: string[]): Promise<number> {
   const out = createOut();
   const dataDir = args.dataDir ?? defaultDataDir(process.platform, process.env);
   const catalogue = withOwnDescriptors(buildCatalogue(listedSources, "listed", buildCatalogue(harnessSources)), dataDir, (text) => out.warn(text));
-  const deps = defaultDeps(out, dataDir, catalogue, runnerVersion, proxyCommand());
+  const deps = { ...defaultDeps(out, dataDir, catalogue, runnerVersion, proxyCommand()), adapterLocks };
   out.say(`squid-agent ${runnerVersion}`);
 
   if (args.command === "status") return statusCommand(args, deps);

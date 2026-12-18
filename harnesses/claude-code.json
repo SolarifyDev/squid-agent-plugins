@@ -54,7 +54,10 @@
   },
   "mcp": "stdio",
   "checked": {
-    "status": "docs"
+    "status": "docs",
+    "docs": "The adapter (@agentclientprotocol/claude-agent-acp 0.118.0) drives the person's own Claude Code through CLAUDE_CODE_EXECUTABLE; its README says that one must be 2.1.327 or newer (the adapter sends a session's MCP servers and settings over stdin), which is `versions`. It also depends on a Claude Code of its own (Claude Agent SDK 0.3.347, native binary 2.1.347 in a per-OS package), not used here: that would need a per-OS tool path and its version from running it, so a person with an older Claude Code is told to update (`claude update`, listed in `claude --help`). Not run live."
   },
-  "registryId": "claude-acp"
+  "registryId": "claude-acp",
+  "versions": ">=2.1.327",
+  "upgrade": "claude update"
 }
