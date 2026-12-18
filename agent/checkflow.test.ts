@@ -508,7 +508,7 @@ test("a check with an unsupported own tool uses the bundled one, says so, signs 
   assert.equal(store.valid(descriptor, { version: "0.177.4", tool: { kind: "bundled", note: undefined } }), true);
   assert.equal(store.valid(descriptor, { version: "0.177.4", tool: { kind: "own", note: undefined } }), false, "a check holds only for the kind of tool it ran with");
   assert.equal(store.valid(descriptor, { version: "9.9.9", tool: { kind: "own", note: undefined } }), false);
-  assert.ok(harness.of("start").every((e) => e.env.FAKE_OWN === undefined && e.env.FAKE_TOOL_HOME.endsWith(join("harness", "fake", "tool"))), "the session never gets the person's tool and reads the folder the sign-in wrote to");
+  assert.ok(harness.of("start").every((e) => e.env.FAKE_OWN === undefined && e.env.FAKE_TOOL_HOME.replaceAll("\\", "/").endsWith("harness/fake/tool")), "the session never gets the person's tool and reads the folder the sign-in wrote to");
 });
 
 test("a supported own tool is used for the sign-in and the session: the person's program runs, and it is recorded as own", async () => {

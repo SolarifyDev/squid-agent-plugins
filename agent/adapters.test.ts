@@ -19,6 +19,9 @@ const catalogue = buildCatalogue(harnessSources);
 const known = (id: string) => catalogue.get(id) as Descriptor;
 const withAdapters = harnessSources.filter((s: any) => s.adapter) as any[];
 
+// A descriptor writes "/" where a path joins with "\\" on Windows.
+const slashes = (path: string) => path.replaceAll("\\", "/");
+
 const base = { package: "@acme/a", version: "1.0.0", integrity: "sha512-AAAA", bin: "dist/index.js" };
 
 // ── The descriptor ───────────────────────────────────────────────────
@@ -94,7 +97,7 @@ test("Codex with the bundled tool: no CODEX_PATH (not even the person's own), th
   assert.equal("CODEX_PATH" in signIn.env, false);
   assert.deepEqual([signIn.command, signIn.args], [process.execPath, [bundled, "login"]]);
   for (const name of ["CODEX_HOME", "HOME", "USERPROFILE", "XDG_CONFIG_HOME"]) assert.equal(signIn.env[name], launch.env[name], name);
-  assert.equal(launch.env.CODEX_HOME, join(home, "codex"));
+  assert.equal(slashes(launch.env.CODEX_HOME), slashes(join(home, "codex")));
   assert.ok(launch.env.HOME.startsWith(home), "HOME is inside the harness's own folder");
 });
 
@@ -181,7 +184,7 @@ test("Claude Code's bundled binary is signed in directly (never through node), i
   assert.equal("CLAUDE_CODE_EXECUTABLE" in launch.env, false);
   assert.equal("CLAUDE_CODE_EXECUTABLE" in signIn.env, false);
   for (const name of ["CLAUDE_CONFIG_DIR", "HOME"]) assert.equal(signIn.env[name], launch.env[name], name);
-  assert.equal(launch.env.CLAUDE_CONFIG_DIR, join(home, "claude"));
+  assert.equal(slashes(launch.env.CLAUDE_CONFIG_DIR), slashes(join(home, "claude")));
 });
 
 test("a tool path that is in no package of the adapter's lock file stops the generation", () => {
@@ -220,7 +223,7 @@ test("every descriptor with an adapter has a committed lock file for exactly its
     const file = join(root, "harnesses", "adapters", source.id, "package-lock.json");
 
     assert.equal(lockProblem(source.adapter, readFileSync(file, "utf8")), undefined, source.id);
-    assert.equal(adapterLocks[source.id], readFileSync(file, "utf8"), `${source.id}: agent/generated.ts is not the committed lock (run npm run generate)`);
+    assert.equal(adapterLocks[source.id], readFileSync(file, "utf8").replaceAll("\r\n", "\n"), `${source.id}: agent/generated.ts is not the committed lock (run npm run generate)`);
   }
 
   assert.throws(() => generateLocks([{ id: "no-such-lock", adapter: base }]), /harnesses\/adapters\/no-such-lock\/package-lock\.json: there is no lock file/);
