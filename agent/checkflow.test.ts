@@ -241,6 +241,20 @@ test("a tool that was answering before this version is told why it stopped, and 
   assert.match(questions[0], /was answering in Squid on this computer, but this version only lets a tool answer after a one-time safety check, so it has stopped until then\. Fake Harness needs a one-time safety check/);
 });
 
+test("a tool that passed its check and then updated itself is told that it was updated, from which version to which", async (t) => {
+  const questions: string[] = [];
+  const rig = await withServer(t, { interactive: true, ask: async (q) => (questions.push(q), "n") });
+  const descriptor = rig.deps.catalogue.get("fake") as Descriptor;
+  new CheckStore(rig.deps.dataDir).pass(descriptor, { version: "9.8.0" }, false);
+  writeFileSync(join(rig.deps.dataDir, "sessions.json"), JSON.stringify({ [randomUUID()]: { harness: "fake", sessionId: "s1", at: Date.now() } }));
+  connectCommand({ command: "connect", server: rig.squid.url, code: pairingCode }, rig.deps, signal(t)).catch(() => {});
+
+  await rig.squid.until(() => questions.length > 0, "the offer");
+
+  assert.match(questions[0], /^Fake Harness was updated from 9\.8\.0 to 9\.9\.9, so its safety check must run again: a check holds for one version only\. Fake Harness needs a one-time safety check/);
+  assert.doesNotMatch(questions[0], /this version only lets/);
+});
+
 test("a tool with no earlier conversation is not told it stopped", async (t) => {
   const questions: string[] = [];
   const rig = await withServer(t, { interactive: true, ask: async (q) => (questions.push(q), "n") });
