@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { UsageError, writePrivateFile } from "../bridge/forwarding.ts";
 import { SquidApi, ApiError, RunnerRevokedError, CertificateError, assertSafeTls, isLocalHost, parseServer, type Server } from "./api.ts";
-import { adapterEntry, adapterDir, adapterToolPath, detectTool, installAdapter, isBundledTool, ownToolVersion } from "./adapters.ts";
+import { adapterEntry, adapterDir, adapterToolPath, bundledRun, detectTool, installAdapter, ownToolVersion } from "./adapters.ts";
 import { startedBadlyNote } from "./toolchoice.ts";
 import { CheckStore, mayRecheckAutomatically } from "./checks.ts";
 import { runSafetyCheck } from "./check.ts";
@@ -297,7 +297,7 @@ async function runSignIn(deps: CliDeps, descriptor: Descriptor, showNote = false
   if (installed.tool?.pending) return out.say(`${installed.tool.note} It signs in with that one, and the adapter is not installed yet. Run: ${runCommand} install ${descriptor.id}`), false;
   if (showNote && installed.tool?.note) out.say(installed.tool.note);
 
-  const spec = signInSpec(descriptor, installed.executable, harnessHomeOf(deps.dataDir, descriptor.id), isBundledTool(deps.dataDir, descriptor, installed.executable));
+  const spec = signInSpec(descriptor, installed.executable, harnessHomeOf(deps.dataDir, descriptor.id), bundledRun(deps.dataDir, descriptor, installed.executable));
   if (!spec) return out.say(`${descriptor.displayName} has no sign-in command here; sign in with the tool itself.`), false;
 
   out.say(`This is ${descriptor.displayName}'s own sign-in, kept apart from your normal settings (none of your own MCP servers, plugins or always-allow rules apply in Squid conversations); it is needed once.`);
@@ -358,7 +358,7 @@ async function ensureAdapter(deps: CliDeps, descriptor: Descriptor, consented: b
   if (!adapter || adapterEntry(deps.dataDir, descriptor)) return true;
 
   const name = descriptor.displayName;
-  const tail = adapter.tool ? `It also brings a ${name} it is built for (about 400 MB in all, kept apart from yours). Yours is used when its version is supported; the one that comes with the adapter only when it is not, and you are told.` : `It drives the ${name} you already have.`;
+  const tail = adapter.tool ? `It also brings a ${name} it is built for (a download of several hundred MB, kept apart from yours). Yours is used when its version is supported; the one that comes with the adapter only when it is not, and you are told.` : `It drives the ${name} you already have.`;
   const what = `${name} needs the ACP adapter ${adapter.package} ${adapter.version}. It is downloaded from npm with everything it depends on into ${adapterDir(deps.dataDir, descriptor)}, with install scripts switched off and every package's integrity checked against a lock file. ${tail}`;
   if (!consented) {
     if (!deps.interactive || !deps.ask) return deps.out.say(`${what} Run again with --yes to allow that.`), false;

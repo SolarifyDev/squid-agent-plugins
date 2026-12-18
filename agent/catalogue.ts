@@ -15,9 +15,12 @@ import { parseVersions } from "./toolchoice.ts";
 export type McpToolShape = { toolName: string | undefined; serverField: string; toolField: string };
 export type HarnessFile = { path: string; content: string };
 export type Action = "sign-in" | "check" | "install-adapter";
-// `tool`: where, inside the adapter's install folder, the tool program the adapter package itself brings (a script, run by node). It is used only when the
-// person's own tool is not one of the descriptor's `versions`.
-export type Adapter = { package: string; version: string; integrity: string; bin: string; tool: string | undefined };
+// The tool program the adapter package itself brings, used only when the person's own tool is not one of the descriptor's `versions`.
+// run: "node" for a script, "direct" for a native program. paths: where it is inside the adapter's install folder, by `<platform>-<arch>` (`linux-x64-musl` for musl),
+// or "*" for every computer. version: the file (a package.json) and field that state its version, else the version of the package it lies in.
+// rangePackage: the package whose dependency the adapter declares on it: the descriptor's `versions` is written from that (absent: `versions` is written by hand).
+export type AdapterTool = { run: "node" | "direct"; paths: Record<string, string>; version: { file: string; field: string } | undefined; rangePackage: string | undefined };
+export type Adapter = { package: string; version: string; integrity: string; bin: string; tool: AdapterTool | undefined };
 
 // Known: written by us with what we learned about the tool. Listed: only how to find and start it (generated from the ACP registry).
 // Own: a file of the person's on this computer. The server can never add or change any of them.
@@ -126,6 +129,29 @@ function versionsOf(id: unknown, value: unknown): string {
   }
 }
 
+function insideAdapter(id: unknown, path: unknown, field: string): string {
+  const value = text(id, path, field);
+  if (isAbsolute(value) || /^([A-Za-z]:|[\\/])/.test(value) || value.split(/[\\/]/).includes("..")) fail(id, `"${field}" "${value}" must stay inside the adapter's own folder`);
+  return value;
+}
+
+// A string is a script run by node, in every computer's folder; an object says how and where (see AdapterTool).
+export function parseAdapterTool(id: unknown, value: unknown): AdapterTool | undefined {
+  if (value === undefined) return undefined;
+
+  const packageOf = (path: string) => /^node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(path)?.[1];
+  if (typeof value === "string") return { run: "node", paths: { "*": insideAdapter(id, value, "adapter.tool") }, version: undefined, rangePackage: packageOf(value) };
+
+  const tool = object(id, value, "adapter.tool");
+  if (tool.run !== "node" && tool.run !== "direct") fail(id, `"adapter.tool.run" must be "node" or "direct"`);
+
+  const paths = Object.fromEntries(Object.entries(object(id, tool.paths, "adapter.tool.paths")).map(([key, path]) => [key, insideAdapter(id, path, `adapter.tool.paths.${key}`)]));
+  if (Object.keys(paths).length === 0) fail(id, `"adapter.tool.paths" is empty`);
+
+  const version = tool.version === undefined ? undefined : { file: insideAdapter(id, object(id, tool.version, "adapter.tool.version").file, "adapter.tool.version.file"), field: text(id, tool.version.field, "adapter.tool.version.field") };
+  return { run: tool.run, paths, version, rangePackage: tool.rangePackage === undefined ? undefined : text(id, tool.rangePackage, "adapter.tool.rangePackage") };
+}
+
 function parseAdapter(id: unknown, value: unknown): Adapter | undefined {
   if (value === undefined) return undefined;
 
@@ -134,10 +160,7 @@ function parseAdapter(id: unknown, value: unknown): Adapter | undefined {
   if (!/^sha512-[A-Za-z0-9+/=]+$/.test(integrity)) fail(id, `"adapter.integrity" must be an npm sha512 integrity`);
   if (!/^\d+\.\d+\.\d+$/.test(text(id, adapter.version, "adapter.version"))) fail(id, `"adapter.version" must be an exact version, never a range or a tag`);
 
-  const tool = adapter.tool === undefined ? undefined : text(id, adapter.tool, "adapter.tool");
-  if (tool !== undefined && (isAbsolute(tool) || /^([A-Za-z]:|[\\/])/.test(tool) || tool.split(/[\\/]/).includes(".."))) fail(id, `"adapter.tool" "${tool}" must stay inside the adapter's own folder`);
-
-  return { package: text(id, adapter.package, "adapter.package"), version: adapter.version, integrity, bin: text(id, adapter.bin, "adapter.bin"), tool };
+  return { package: text(id, adapter.package, "adapter.package"), version: adapter.version, integrity, bin: text(id, adapter.bin, "adapter.bin"), tool: parseAdapterTool(id, adapter.tool) };
 }
 
 function parseSystemPrompt(id: unknown, value: unknown): Descriptor["systemPrompt"] {
@@ -294,15 +317,16 @@ export function writeHarnessFiles(descriptor: Descriptor, harnessHome: string, t
 }
 
 // The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none. It runs the tool that will be used, so what
-// it saves is what the session reads; the tool an adapter brings (`bundled`) is a script, run by node.
-export function signInSpec(descriptor: Descriptor, executable: string, harnessHome: string, bundled = false): { command: string; args: string[]; env: Record<string, string> } | undefined {
+// it saves is what the session reads; the tool an adapter brings (`bundledRun`) is run as its descriptor says:
+// a script by node, a native program directly.
+export function signInSpec(descriptor: Descriptor, executable: string, harnessHome: string, bundledRun?: AdapterTool["run"]): { command: string; args: string[]; env: Record<string, string> } | undefined {
   if (!descriptor.signIn) return undefined;
 
   const fill = (value: string) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", executable);
   const args = descriptor.signIn.args.map(fill);
-  const env = launchSpec(descriptor, executable, harnessHome, bundled).env;
+  const env = launchSpec(descriptor, executable, harnessHome, bundledRun !== undefined).env;
 
-  return bundled ? { command: process.execPath, args: [executable, ...args], env } : { command: executable, args, env };
+  return bundledRun === "node" ? { command: process.execPath, args: [executable, ...args], env } : { command: executable, args, env };
 }
 
 // The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.

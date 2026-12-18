@@ -315,7 +315,7 @@ const lock = lockOf(adapter, { "node_modules/@acme/dep": { version: "4.5.6", int
 
 // A npm that does what the real one does for our purposes: `ci` writes the package (and the tool, when asked) from the lock file it finds in the folder.
 // `integrity` is what npm ends up having installed for the adapter; `transitive`: a package under it whose integrity npm refuses.
-function fakeNpm(options: { integrity?: string; fail?: boolean; transitive?: boolean; tool?: "present" | "absent" } = {}) {
+function fakeNpm(options: { integrity?: string; fail?: boolean; transitive?: boolean; tool?: "present" | "absent" | "direct" } = {}) {
   const calls: string[][] = [];
   const locks: string[] = [];
   const exec = async (_command: string, args: string[]) => {
@@ -331,6 +331,7 @@ function fakeNpm(options: { integrity?: string; fail?: boolean; transitive?: boo
     writeFileSync(join(pkg, "index.js"), `import ${JSON.stringify(`file://${fakeHarnessPath}`)};\n`);
     if (options.integrity) writeFileSync(join(dir, "package-lock.json"), lockOf({ ...adapter, integrity: options.integrity }));
     if (options.tool === "present") writeOwnTool(dir);
+    if (options.tool === "direct") writeDirectTool(dir);
     return { code: 0, stdout: "", stderr: "" };
   };
   return { calls, locks, exec };
@@ -349,9 +350,19 @@ const ownRange = ">=9.0.0 <10.0.0";
 
 // `tool`: the adapter brings a tool and the descriptor says which versions of the person's work (the person's is 9.9.9). The person's tool is given to the
 // harness as FAKE_OWN and the one the adapter brings is found by the harness itself, so FAKE_OWN says which of them was started.
-function adapterRig(over: Partial<CliDeps> = {}, script: Script = safe, tool?: { versions: string }, extra: Record<string, unknown> = {}) {
+// A native tool, run directly: a program (here a script with a shebang) whose version is stated by another package, as Claude's SDK states Claude Code's.
+const directPath = "node_modules/@acme/native/tool";
+const directTool = { run: "direct", paths: { "*": directPath }, version: { file: "node_modules/@acme/sdk/package.json", field: "toolVersion" } };
+function writeDirectTool(dir: string) {
+  mkdirSync(join(dir, "node_modules", "@acme", "native"), { recursive: true });
+  mkdirSync(join(dir, "node_modules", "@acme", "sdk"), { recursive: true });
+  writeFileSync(join(dir, "node_modules", "@acme", "sdk", "package.json"), JSON.stringify({ name: "@acme/sdk", version: "0.3.347", toolVersion: "2.1.347" }));
+  writeFileSync(join(dir, directPath), `#!/usr/bin/env node\nimport { mkdirSync, writeFileSync } from "node:fs";\nmkdirSync(process.env.FAKE_TOOL_HOME, { recursive: true });\nwriteFileSync(process.env.FAKE_TOOL_HOME + "/signed-in", "direct " + process.argv.slice(2).join(" "));\n`, { mode: 0o755 });
+}
+
+function adapterRig(over: Partial<CliDeps> = {}, script: Script = safe, tool?: { versions: string; direct?: boolean }, extra: Record<string, unknown> = {}) {
   const harness = writeScript(tempDir(), script);
-  const pinned = tool ? { ...adapter, tool: toolPath } : adapter;
+  const pinned = tool ? { ...adapter, tool: tool.direct ? directTool : toolPath } : adapter;
   const withTool = tool ? { versions: tool.versions, upgrade: "fake-tool update", isolation: { args: ["--isolated", "{harnessHome}"], env: { FAKE_TOOL_HOME: "{harnessHome}/tool", FAKE_OWN: "{toolPath}" } }, signIn: { args: ["login"] } } : {};
   const descriptorOver = { ...generic, adapter: pinned, acp: { command: "node", args: ["--script", harness.script] }, ...withTool, ...extra };
   return { ...cli({ adapterLocks: { fake: lock }, ...over }, script, descriptorOver), harness };
@@ -464,18 +475,18 @@ test("an adapter that should bring a tool and did not is not installed", async (
   const result: any = await installAdapter({ dataDir, descriptor, lock, exec: fakeNpm({ tool: "absent" }).exec });
 
   assert.equal(result.ok, false);
-  assert.match(result.message, /did not bring node_modules\/@acme\/tool\/bin\/tool\.js/);
+  assert.match(result.message, /did not bring its tool for this computer \(node_modules\/@acme\/tool\/bin\/tool\.js\)/);
   assert.equal(existsSync(adapterDir(dataDir, descriptor)), false);
 });
 
-test("the consent text says the adapter also brings a tool, roughly how big the download is, and when it is used; one without a tool says it drives yours", async () => {
+test("the consent text says the adapter also brings a tool, how big the download is, and when it is used; one without a tool says it drives yours", async () => {
   const withTool = adapterRig({ interactive: false }, safe, { versions: bundledRange });
   const without = adapterRig({ interactive: false });
 
   await checkCommand({ command: "check" }, withTool.deps);
   await checkCommand({ command: "check" }, without.deps);
 
-  assert.ok(withTool.out.lines.some((l) => /also brings a Fake Harness it is built for \(about 400 MB in all, kept apart from yours\)\. Yours is used when its version is supported/.test(l) && /every package's integrity checked against a lock file/.test(l)), withTool.out.lines.join("\n"));
+  assert.ok(withTool.out.lines.some((l) => /also brings a Fake Harness it is built for \(a download of several hundred MB, kept apart from yours\)\. Yours is used when its version is supported/.test(l) && /every package's integrity checked against a lock file/.test(l)), withTool.out.lines.join("\n"));
   assert.ok(without.out.lines.some((l) => /drives the Fake Harness you already have/.test(l)));
 });
 
@@ -571,6 +582,22 @@ test("a bundled tool that cannot be started is not tried a second time as a fall
 
   assert.equal(out.lines.some((l) => /could not be started for Squid/.test(l)), false, out.lines.join("\n"));
   assert.equal(harness.of("start").length, 1);
+});
+
+test("a native bundled tool is run directly, its version is the one its descriptor says, and the check records it", { skip: process.platform === "win32" }, async () => {
+  const npm = fakeNpm({ tool: "direct" });
+  const { deps, dataDir, descriptor, store, harness } = adapterRig({ exec: npm.exec }, safe, { versions: bundledRange, direct: true });
+  await installAdapter({ dataDir, descriptor, lock, exec: npm.exec });
+
+  const found = await detectTool(dataDir, descriptor, deps.env);
+  assert.deepEqual({ version: found.version, kind: found.tool?.kind, executable: found.executable }, { version: "2.1.347", kind: "bundled", executable: join(adapterDir(dataDir, descriptor), directPath) });
+
+  await signInCommand({ command: "sign-in" }, deps);
+  assert.equal(readFileSync(join(harnessHomeOf(dataDir, "fake"), "tool", "signed-in"), "utf8"), "direct login", "the program itself ran, not node with it as a script");
+
+  assert.equal(await checkCommand({ command: "check", yes: true }, deps), 0);
+  assert.deepEqual({ kind: store.get("fake")?.toolKind, version: store.get("fake")?.toolVersion }, { kind: "bundled", version: "2.1.347" });
+  assert.ok(harness.of("start").every((e) => e.env.FAKE_OWN === undefined));
 });
 
 // ── The check falls back to the bundled tool only when the own one could not be started ──

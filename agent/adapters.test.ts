@@ -5,10 +5,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { adapterPackageJson, lockProblem } from "./adapters.ts";
+import { adapterPackageJson, lockProblem, resolveToolPath, toolKeys, ownToolVersion, bundledRun } from "./adapters.ts";
 import { adapterLocks as generateLocks } from "../scripts/bundle-agent.ts";
 import { toolVersionsFromLock } from "./adapters.ts";
-import { buildCatalogue, parseDescriptor, signInSpec, launchSpec, type Descriptor } from "./catalogue.ts";
+import { buildCatalogue, parseAdapterTool, parseDescriptor, signInSpec, launchSpec, type Descriptor } from "./catalogue.ts";
 import { adapterLocks, harnessSources } from "./generated.ts";
 import { buildLaunch } from "./launch.ts";
 import { harnessHomeOf } from "./workdir.ts";
@@ -27,14 +27,15 @@ test("adapter.tool is optional, kept as written, and must stay inside the adapte
   const parse = (tool: unknown) => parseDescriptor(fakeDescriptor("x", { adapter: { ...base, tool } }));
 
   assert.equal(parse(undefined).adapter?.tool, undefined);
-  assert.equal(parse("node_modules/@acme/t/bin/t.js").adapter?.tool, "node_modules/@acme/t/bin/t.js");
+  assert.deepEqual(parse("node_modules/@acme/t/bin/t.js").adapter?.tool, { run: "node", paths: { "*": "node_modules/@acme/t/bin/t.js" }, version: undefined, rangePackage: "@acme/t" });
   for (const bad of ["/usr/bin/codex", "../codex.js", "a/../../b", "C:\\tools\\codex.js", "", 7]) assert.throws(() => parse(bad), /adapter\.tool/, String(bad));
 });
 
 test("Codex's descriptor: its adapter brings a tool, the supported versions come from the adapter's own dependency, and the person's tool is passed as CODEX_PATH", () => {
   const codex = known("codex");
 
-  assert.equal(codex.adapter?.tool, "node_modules/@openai/codex/bin/codex.js");
+  assert.deepEqual(codex.adapter?.tool?.paths, { "*": "node_modules/@openai/codex/bin/codex.js" });
+  assert.equal(codex.adapter?.tool?.run, "node");
   assert.equal(codex.versions, ">=0.177.4 <0.178.0");
   assert.match(codex.upgrade as string, /npm install -g @openai\/codex@latest/);
   assert.equal(launchSpec(codex, "/person/bin/codex", "/home/h").env.CODEX_PATH, "/person/bin/codex");
@@ -54,7 +55,7 @@ test("versions and upgrade are read, and a versions that is not a range is refus
 function installFakeAdapter(dataDir: string, descriptor: Descriptor): string {
   const adapter = descriptor.adapter!;
   const dir = join(dataDir, "adapters", descriptor.id, adapter.version);
-  for (const file of [join("node_modules", ...adapter.package.split("/"), adapter.bin), adapter.tool!]) {
+  for (const file of [join("node_modules", ...adapter.package.split("/"), adapter.bin), ...Object.values(adapter.tool!.paths).slice(0, 1)]) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), "");
   }
@@ -81,11 +82,11 @@ test("Codex with the bundled tool: no CODEX_PATH (not even the person's own), th
   const dataDir = tempDir();
   const codex = known("codex");
   const dir = installFakeAdapter(dataDir, codex);
-  const bundled = join(dir, codex.adapter!.tool!);
+  const bundled = join(dir, codex.adapter!.tool!.paths["*"]);
   const home = harnessHomeOf(dataDir, "codex");
 
   const launch = buildLaunch({ dataDir, env: { PATH: "/usr/bin", CODEX_PATH: "/person/bin/codex", HOME: "/Users/someone" }, descriptor: codex, executable: bundled, cwd: dataDir });
-  const signIn = signInSpec(codex, bundled, home, true)!;
+  const signIn = signInSpec(codex, bundled, home, "node")!;
 
   assert.equal(launch.command, process.execPath);
   assert.equal(launch.args[0], join(dir, "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js"));
@@ -116,6 +117,79 @@ test("a descriptor with no tool of its own signs in with the person's program, a
   assert.equal(spec.command, "/person/bin/claude");
   assert.deepEqual(spec.args, ["auth", "login"]);
   assert.equal(spec.env.CLAUDE_CODE_EXECUTABLE, "/person/bin/claude");
+});
+
+// ── A tool that differs by computer and is run directly (Claude Code) ─
+
+test("adapter.tool as an object: how it runs, where it is for each computer, where its version is stated; the rules for a string hold for each path", () => {
+  const parse = (tool: unknown) => parseDescriptor(fakeDescriptor("x", { adapter: { ...base, tool } })).adapter?.tool;
+  const paths = { "linux-x64": "node_modules/a/claude", "win32-x64": "node_modules/a/claude.exe" };
+
+  assert.deepEqual(parse({ run: "direct", paths, version: { file: "node_modules/s/package.json", field: "claudeCodeVersion" } }), { run: "direct", paths, version: { file: "node_modules/s/package.json", field: "claudeCodeVersion" }, rangePackage: undefined });
+  assert.equal(parse({ run: "node", paths, rangePackage: "a" })?.rangePackage, "a");
+  for (const bad of [{ paths }, { run: "exec", paths }, { run: "direct" }, { run: "direct", paths: {} }, { run: "direct", paths: { x: "../claude" } }, { run: "direct", paths: { x: "/bin/claude" } }, { run: "direct", paths, version: { file: "../p.json", field: "v" } }, { run: "direct", paths, version: { file: "p.json" } }]) assert.throws(() => parse(bad), /adapter\.tool/, JSON.stringify(bad));
+});
+
+test("the keys tried for a computer: its platform and architecture, on Linux its libc first and the other as a fallback, then every computer", () => {
+  assert.deepEqual(toolKeys("darwin", "arm64", false), ["darwin-arm64", "*"]);
+  assert.deepEqual(toolKeys("win32", "x64", false), ["win32-x64", "*"]);
+  assert.deepEqual(toolKeys("linux", "x64", false), ["linux-x64", "linux-x64-musl", "*"]);
+  assert.deepEqual(toolKeys("linux", "arm64", true), ["linux-arm64-musl", "linux-arm64", "*"]);
+  assert.deepEqual(toolKeys("darwin", "x64", true), ["darwin-x64", "*"], "musl only matters on Linux");
+});
+
+test("the tool of this computer is the first of its paths that is there; the version is read where the descriptor says", () => {
+  const dir = tempDir();
+  const tool = parseAdapterTool("x", { run: "direct", paths: { "linux-x64": "a/glibc", "linux-x64-musl": "a/musl", "darwin-arm64": "a/mac" }, version: { file: "sdk/package.json", field: "claudeCodeVersion" } })!;
+  for (const file of ["a/musl", "a/glibc"]) (mkdirSync(join(dir, "a"), { recursive: true }), writeFileSync(join(dir, file), ""));
+
+  assert.equal(resolveToolPath(dir, tool, ["linux-x64", "linux-x64-musl", "*"]), join(dir, "a/glibc"));
+  assert.equal(resolveToolPath(dir, tool, ["linux-x64-musl", "linux-x64", "*"]), join(dir, "a/musl"));
+  assert.equal(resolveToolPath(dir, tool, ["darwin-arm64", "*"]), undefined, "listed but not installed");
+  assert.equal(resolveToolPath(dir, tool, ["freebsd-x64", "*"]), undefined, "no path for this computer");
+});
+
+test("Claude Code's descriptor: the adapter's own Claude Code is run directly, from the SDK's platform package, with its version read from the SDK's own field", () => {
+  const claude = known("claude-code");
+  const tool = claude.adapter!.tool!;
+
+  assert.equal(tool.run, "direct");
+  assert.deepEqual(tool.version, { file: "node_modules/@anthropic-ai/claude-agent-sdk/package.json", field: "claudeCodeVersion" });
+  for (const key of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "linux-arm64-musl", "linux-x64-musl", "win32-arm64", "win32-x64"]) assert.match(tool.paths[key], new RegExp(`^node_modules/@anthropic-ai/claude-agent-sdk-${key}/claude(\\.exe)?$`), key);
+  assert.equal(claude.versions, ">=2.1.327");
+  assert.equal(claude.upgrade, "claude update");
+  assert.equal(launchSpec(claude, "/person/bin/claude", "/home/h").env.CLAUDE_CODE_EXECUTABLE, "/person/bin/claude");
+  assert.equal(launchSpec(claude, "/bundled/claude", "/home/h", true).env.CLAUDE_CODE_EXECUTABLE, undefined, "the adapter runs the one it brought when this is unset");
+});
+
+test("Claude Code's bundled binary is signed in directly (never through node), in the same private home as its session, and its version is the SDK's claudeCodeVersion", () => {
+  const dataDir = tempDir();
+  const claude = known("claude-code");
+  const dir = join(dataDir, "adapters", "claude-code", claude.adapter!.version);
+  const binary = join(dir, Object.values(claude.adapter!.tool!.paths).find((p) => p.includes(`${process.platform}-${process.arch}`))!);
+  for (const file of [binary, join(dir, "node_modules/@anthropic-ai/claude-agent-sdk/package.json"), join(dir, "node_modules", ...claude.adapter!.package.split("/"), claude.adapter!.bin)]) (mkdirSync(dirname(file), { recursive: true }), writeFileSync(file, file.endsWith(".json") ? JSON.stringify({ claudeCodeVersion: "2.1.347", version: "0.3.347" }) : ""));
+  writeFileSync(join(dir, "installed.json"), JSON.stringify({ package: claude.adapter!.package, version: claude.adapter!.version, integrity: claude.adapter!.integrity }));
+  const home = harnessHomeOf(dataDir, "claude-code");
+
+  const launch = buildLaunch({ dataDir, env: { PATH: "/usr/bin", CLAUDE_CODE_EXECUTABLE: "/person/bin/claude", HOME: "/Users/x" }, descriptor: claude, executable: binary, cwd: dataDir });
+  const signIn = signInSpec(claude, binary, home, "direct")!;
+
+  assert.equal(ownToolVersion(dataDir, claude), "2.1.347");
+  assert.equal(bundledRun(dataDir, claude, binary), "direct");
+  assert.equal(bundledRun(dataDir, claude, "/person/bin/claude"), undefined);
+  assert.deepEqual([signIn.command, signIn.args], [binary, ["auth", "login"]]);
+  assert.equal("CLAUDE_CODE_EXECUTABLE" in launch.env, false);
+  assert.equal("CLAUDE_CODE_EXECUTABLE" in signIn.env, false);
+  for (const name of ["CLAUDE_CONFIG_DIR", "HOME"]) assert.equal(signIn.env[name], launch.env[name], name);
+  assert.equal(launch.env.CLAUDE_CONFIG_DIR, join(home, "claude"));
+});
+
+test("a tool path that is in no package of the adapter's lock file stops the generation", () => {
+  const claude = withAdapters.find((s) => s.id === "claude-code");
+  const typo = { ...claude, adapter: { ...claude.adapter, tool: { ...claude.adapter.tool, paths: { ...claude.adapter.tool.paths, "linux-x64": "node_modules/@anthropic-ai/claude-agent-sdk-linux-x65/claude" } } } };
+
+  assert.throws(() => generateLocks([typo]), /the tool path .*linux-x65.* is not in a package of its lock file/);
+  assert.doesNotThrow(() => generateLocks([claude]));
 });
 
 // ── Lock files ───────────────────────────────────────────────────────
@@ -158,7 +232,8 @@ test("the supported versions of a tool the adapter brings are the adapter's own 
   const text = readFileSync(join(root, "harnesses", "adapters", "codex", "package-lock.json"), "utf8");
 
   assert.equal(JSON.parse(text).packages["node_modules/@agentclientprotocol/codex-acp"].dependencies["@openai/codex"], "^0.177.4");
-  assert.equal(toolVersionsFromLock(codex.adapter, text), codex.versions);
+  const tool = parseAdapterTool("codex", codex.adapter.tool);
+  assert.equal(toolVersionsFromLock({ ...codex.adapter, tool }, text), codex.versions);
   assert.equal(toolVersionsFromLock({ ...codex.adapter, tool: undefined }, text), undefined);
   assert.throws(() => generateLocks([{ ...codex, versions: ">=0.100.0" }]), /"versions" is ">=0\.100\.0" but the adapter's own dependency says ">=0\.177\.4 <0\.178\.0"/);
   assert.throws(() => generateLocks([{ ...codex, versions: undefined }]), /"versions"/);

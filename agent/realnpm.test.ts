@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { adapterToolPath, adapterDir, installAdapter } from "./adapters.ts";
+import { adapterToolPath, adapterDir, installAdapter, ownToolVersion } from "./adapters.ts";
 import { buildCatalogue, writeHarnessFiles, launchSpec, type Descriptor } from "./catalogue.ts";
 import { adapterLocks, harnessSources } from "./generated.ts";
 import { harnessHomeOf } from "./workdir.ts";
@@ -82,4 +82,25 @@ test("npm ci refuses a package under the adapter whose integrity is not the lock
   assert.match(said, /EINTEGRITY|corrupted|integrity/i, "it failed for the integrity, not for something else");
   assert.match(result.message, /npm could not install/);
   assert.equal(existsSync(adapterDir(other, codex)), false);
+});
+
+test("the real Claude Code adapter brings a Claude Code for this computer, 2.1.347, that runs its --version in a private home, and uses it when CLAUDE_CODE_EXECUTABLE is unset", { skip: !enabled, timeout: 600_000 }, async () => {
+  const claude = buildCatalogue(harnessSources).get("claude-code") as Descriptor;
+  const folder = tempDir();
+  folders.push(folder);
+
+  assert.deepEqual(await installAdapter({ dataDir: folder, descriptor: claude, lock: adapterLocks["claude-code"] }), { ok: true });
+
+  const tool = adapterToolPath(folder, claude) as string;
+  const home = harnessHomeOf(folder, "claude-code");
+  const env = launchSpec(claude, tool, home, true).env;
+  writeHarnessFiles(claude, home, tool);
+
+  assert.ok(existsSync(tool), `the bundled Claude Code for ${process.platform}-${process.arch}: ${tool}`);
+  assert.equal(ownToolVersion(folder, claude), "2.1.347", "the SDK's claudeCodeVersion");
+  assert.equal("CLAUDE_CODE_EXECUTABLE" in env, false);
+  assert.match(execFileSync(tool, ["--version"], { env: { PATH: process.env.PATH ?? "", ...env }, encoding: "utf8", timeout: 60_000 }), /^2\.1\.347 \(Claude Code\)/);
+
+  const source = readFileSync(join(adapterDir(folder, claude), "node_modules", "@agentclientprotocol", "claude-agent-acp", "dist", "claude-cli.js"), "utf8");
+  assert.match(source, /const named = process\.env\.CLAUDE_CODE_EXECUTABLE;\s+if \(named\)[\s\S]*return installedClaudeCliPath\(\);/, "unset: the adapter runs the Claude Code of the SDK's platform package");
 });

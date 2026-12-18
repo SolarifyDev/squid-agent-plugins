@@ -7,7 +7,8 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { join, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { lockProblem, toolVersionsFromLock } from "../agent/adapters.ts";
+import { lockProblem, toolProblem, toolVersionsFromLock } from "../agent/adapters.ts";
+import { parseAdapterTool } from "../agent/catalogue.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const entry = "agent/main.ts";
@@ -51,8 +52,12 @@ export function adapterLocks(sources: any[]): Record<string, string> {
     const problem = lockProblem(source.adapter, text);
     if (problem) throw new Error(`harnesses/adapters/${source.id}/package-lock.json: ${problem} (run \`node scripts/adapter-locks.ts ${source.id}\`)`);
 
-    const derived = source.adapter.tool ? toolVersionsFromLock(source.adapter, text as string) : source.versions;
-    if (source.adapter.tool && (!derived || derived !== source.versions)) throw new Error(`harnesses/${source.id}.json: "versions" is ${JSON.stringify(source.versions)} but the adapter's own dependency says ${JSON.stringify(derived)} (run \`node scripts/adapter-locks.ts ${source.id}\`)`);
+    const adapter = { ...source.adapter, tool: parseAdapterTool(source.id, source.adapter.tool) };
+    const toolIssue = adapter.tool && toolProblem(adapter, text as string);
+    if (toolIssue) throw new Error(`harnesses/adapters/${source.id}/package-lock.json: ${toolIssue}`);
+
+    const derived = adapter.tool?.rangePackage ? toolVersionsFromLock(adapter, text as string) : source.versions;
+    if (adapter.tool?.rangePackage && (!derived || derived !== source.versions)) throw new Error(`harnesses/${source.id}.json: "versions" is ${JSON.stringify(source.versions)} but the adapter's own dependency says ${JSON.stringify(derived)} (run \`node scripts/adapter-locks.ts ${source.id}\`)`);
 
     locks[source.id] = text as string;
   }

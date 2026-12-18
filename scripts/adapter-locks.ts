@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { adapterPackageJson, toolVersionsFromLock } from "../agent/adapters.ts";
+import { parseAdapterTool } from "../agent/catalogue.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const harnessDir = join(root, "harnesses");
@@ -40,8 +41,9 @@ for (const file of files) {
   console.log(`harnesses/adapters/${source.id}/package-lock.json`);
 
   // The versions of the person's tool that work with the adapter, from the adapter's own dependency on it.
-  const versions = source.adapter.tool ? toolVersionsFromLock(source.adapter, lock) : undefined;
-  if (source.adapter.tool && !versions) throw new Error(`${source.id}: could not read which versions of the tool ${source.adapter.package} works with`);
+  const adapter = { ...source.adapter, tool: parseAdapterTool(source.id, source.adapter.tool) };
+  const versions = adapter.tool?.rangePackage ? toolVersionsFromLock(adapter, lock) : undefined;
+  if (adapter.tool?.rangePackage && !versions) throw new Error(`${source.id}: could not read which versions of the tool ${source.adapter.package} works with`);
   if (versions && source.versions !== versions) {
     writeFileSync(join(harnessDir, file), `${JSON.stringify({ ...source, versions }, null, 2)}\n`);
     console.log(`harnesses/${file}: versions ${versions}`);

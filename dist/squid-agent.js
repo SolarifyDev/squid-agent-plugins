@@ -612,9 +612,12 @@ const { parseVersions } = m_agent_toolchoice_ts;
                                                                                                     
                                                             
                                                              
-// `tool`: where, inside the adapter's install folder, the tool program the adapter package itself brings (a script, run by node). It is used only when the
-// person's own tool is not one of the descriptor's `versions`.
-                                                                                                                     
+// The tool program the adapter package itself brings, used only when the person's own tool is not one of the descriptor's `versions`.
+// run: "node" for a script, "direct" for a native program. paths: where it is inside the adapter's install folder, by `<platform>-<arch>` (`linux-x64-musl` for musl),
+// or "*" for every computer. version: the file (a package.json) and field that state its version, else the version of the package it lies in.
+// rangePackage: the package whose dependency the adapter declares on it: the descriptor's `versions` is written from that (absent: `versions` is written by hand).
+                                                                                                                                                                            
+                                                                                                                          
 
 // Known: written by us with what we learned about the tool. Listed: only how to find and start it (generated from the ACP registry).
 // Own: a file of the person's on this computer. The server can never add or change any of them.
@@ -723,6 +726,29 @@ function versionsOf(id         , value         )         {
   }
 }
 
+function insideAdapter(id         , path         , field        )         {
+  const value = text(id, path, field);
+  if (isAbsolute(value) || /^([A-Za-z]:|[\\/])/.test(value) || value.split(/[\\/]/).includes("..")) fail(id, `"${field}" "${value}" must stay inside the adapter's own folder`);
+  return value;
+}
+
+// A string is a script run by node, in every computer's folder; an object says how and where (see AdapterTool).
+function parseAdapterTool(id         , value         )                          {
+  if (value === undefined) return undefined;
+
+  const packageOf = (path        ) => /^node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(path)?.[1];
+  if (typeof value === "string") return { run: "node", paths: { "*": insideAdapter(id, value, "adapter.tool") }, version: undefined, rangePackage: packageOf(value) };
+
+  const tool = object(id, value, "adapter.tool");
+  if (tool.run !== "node" && tool.run !== "direct") fail(id, `"adapter.tool.run" must be "node" or "direct"`);
+
+  const paths = Object.fromEntries(Object.entries(object(id, tool.paths, "adapter.tool.paths")).map(([key, path]) => [key, insideAdapter(id, path, `adapter.tool.paths.${key}`)]));
+  if (Object.keys(paths).length === 0) fail(id, `"adapter.tool.paths" is empty`);
+
+  const version = tool.version === undefined ? undefined : { file: insideAdapter(id, object(id, tool.version, "adapter.tool.version").file, "adapter.tool.version.file"), field: text(id, tool.version.field, "adapter.tool.version.field") };
+  return { run: tool.run, paths, version, rangePackage: tool.rangePackage === undefined ? undefined : text(id, tool.rangePackage, "adapter.tool.rangePackage") };
+}
+
 function parseAdapter(id         , value         )                      {
   if (value === undefined) return undefined;
 
@@ -731,10 +757,7 @@ function parseAdapter(id         , value         )                      {
   if (!/^sha512-[A-Za-z0-9+/=]+$/.test(integrity)) fail(id, `"adapter.integrity" must be an npm sha512 integrity`);
   if (!/^\d+\.\d+\.\d+$/.test(text(id, adapter.version, "adapter.version"))) fail(id, `"adapter.version" must be an exact version, never a range or a tag`);
 
-  const tool = adapter.tool === undefined ? undefined : text(id, adapter.tool, "adapter.tool");
-  if (tool !== undefined && (isAbsolute(tool) || /^([A-Za-z]:|[\\/])/.test(tool) || tool.split(/[\\/]/).includes(".."))) fail(id, `"adapter.tool" "${tool}" must stay inside the adapter's own folder`);
-
-  return { package: text(id, adapter.package, "adapter.package"), version: adapter.version, integrity, bin: text(id, adapter.bin, "adapter.bin"), tool };
+  return { package: text(id, adapter.package, "adapter.package"), version: adapter.version, integrity, bin: text(id, adapter.bin, "adapter.bin"), tool: parseAdapterTool(id, adapter.tool) };
 }
 
 function parseSystemPrompt(id         , value         )                             {
@@ -891,15 +914,16 @@ function writeHarnessFiles(descriptor            , harnessHome        , toolPath
 }
 
 // The command that signs the harness in for its own directory, ready to run: undefined when the descriptor has none. It runs the tool that will be used, so what
-// it saves is what the session reads; the tool an adapter brings (`bundled`) is a script, run by node.
-function signInSpec(descriptor            , executable        , harnessHome        , bundled = false)                                                                               {
+// it saves is what the session reads; the tool an adapter brings (`bundledRun`) is run as its descriptor says:
+// a script by node, a native program directly.
+function signInSpec(descriptor            , executable        , harnessHome        , bundledRun                     )                                                                               {
   if (!descriptor.signIn) return undefined;
 
   const fill = (value        ) => value.replaceAll("{harnessHome}", harnessHome).replaceAll("{toolPath}", executable);
   const args = descriptor.signIn.args.map(fill);
-  const env = launchSpec(descriptor, executable, harnessHome, bundled).env;
+  const env = launchSpec(descriptor, executable, harnessHome, bundledRun !== undefined).env;
 
-  return bundled ? { command: process.execPath, args: [executable, ...args], env } : { command: executable, args, env };
+  return bundledRun === "node" ? { command: process.execPath, args: [executable, ...args], env } : { command: executable, args, env };
 }
 
 // The command that signs the harness in for its own directory (a person who is signed in elsewhere may look signed out there), or undefined.
@@ -986,7 +1010,7 @@ async function detectHarness(descriptor            , envSource                  
   return { ...base, executable, ready: true, version: descriptor.detect.versionPattern.exec(output)?.[1] ?? null, problem: null };
 }
 
-return { parseDescriptor, buildCatalogue, descriptorHash, launchSpec, writeHarnessFiles, signInSpec, signInHint, systemPromptParams, resolveExecutable, detectHarness };
+return { parseAdapterTool, parseDescriptor, buildCatalogue, descriptorHash, launchSpec, writeHarnessFiles, signInSpec, signInHint, systemPromptParams, resolveExecutable, detectHarness };
 })();
 
 const m_agent_checks_ts = (() => {
@@ -1300,7 +1324,7 @@ return { execFile, createTokenStore };
 const m_agent_adapters_ts = (() => {
 const { existsSync, readFileSync, mkdirSync, realpathSync, rmSync, writeFileSync } = n_node_fs;
 const { dirname, join } = n_node_path;
-const { detectHarness, descriptorHash,                                              } = m_agent_catalogue_ts;
+const { detectHarness, descriptorHash,                                                                } = m_agent_catalogue_ts;
 const { CheckStore } = m_agent_checks_ts;
 const { chooseTool, rangeOfDependency, startedBadlyNote } = m_agent_toolchoice_ts;
 const { execFile,           } = m_agent_secrets_ts;
@@ -1312,7 +1336,7 @@ const { execFile,           } = m_agent_secrets_ts;
 
                                                                                                    
                                           
-                                                                                                             
+                                                                                                                               
                                          
                                                                                   
                                                    
@@ -1339,42 +1363,65 @@ function adapterEntry(dataDir        , descriptor            )                  
   }
 
   const entry = join(dir, "node_modules", ...adapter.package.split("/"), adapter.bin);
-  if (adapter.tool && !existsSync(join(dir, adapter.tool))) return undefined;
+  if (adapter.tool && !resolveToolPath(dir, adapter.tool)) return undefined;
 
   return existsSync(entry) ? entry : undefined;
+}
+
+// Linux has glibc and musl builds; which one is the computer's is read the way the Claude SDK reads it: the glibc version is in the process report only on glibc.
+function isMusl()          {
+  return process.platform === "linux" && !(process.report?.getReport()       )?.header?.glibcVersionRuntime;
+}
+
+// The keys of `paths` to try, best first: `<platform>-<arch>` (on Linux the build for this libc first, the other as a fallback), then "*".
+function toolKeys(platform         = process.platform, arch         = process.arch, musl          = isMusl())           {
+  const own = `${platform}-${arch}`;
+  return [...(platform === "linux" ? (musl ? [`${own}-musl`, own] : [own, `${own}-musl`]) : [own]), "*"];
+}
+
+// Where the tool is inside the adapter's folder `dir`: the first of its paths for this computer that exists.
+function resolveToolPath(dir        , tool             , keys           = toolKeys())                     {
+  return keys.map((key) => tool.paths[key]).filter((path) => path !== undefined).map((path) => join(dir, path)).find((path) => existsSync(path));
 }
 
 // The tool program the adapter brought, or undefined when the descriptor names none or it is not there.
 function adapterToolPath(dataDir        , descriptor            )                     {
   const tool = descriptor.adapter?.tool;
-  if (!tool) return undefined;
-
-  const path = join(adapterDir(dataDir, descriptor), tool);
-  return existsSync(path) ? path : undefined;
+  return tool ? resolveToolPath(adapterDir(dataDir, descriptor), tool) : undefined;
 }
 
-// The version of the tool the adapter brought: from the nearest package.json above it (inside the adapter's folder), never from running it.
+// The version of the tool the adapter brought: where its descriptor says (a field of a package.json that states it), else the nearest package.json above the
+// tool, inside the adapter's folder. Never by running it.
 function ownToolVersion(dataDir        , descriptor            )                     {
   const tool = adapterToolPath(dataDir, descriptor);
-  if (!tool) return undefined;
-
   const root = adapterDir(dataDir, descriptor);
+  const stated = descriptor.adapter?.tool?.version;
+  if (!tool) return undefined;
+  if (stated) return readField(join(root, stated.file), stated.field);
 
   for (let dir = dirname(tool); dir.startsWith(root) && dir !== root; dir = dirname(dir)) {
-    try {
-      const version = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
-      if (typeof version === "string") return version;
-    } catch {
-      // No package.json here; look one folder up.
-    }
+    const version = readField(join(dir, "package.json"), "version");
+    if (version) return version;
   }
 
   return undefined;
 }
 
-function isBundledTool(dataDir        , descriptor            , executable               )          {
-  return executable !== null && adapterToolPath(dataDir, descriptor) === executable;
+function readField(file        , field        )                     {
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8"))[field];
+    return typeof value === "string" ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
+
+// How the bundled tool is run when `executable` is it ("node" or "direct"), undefined when it is not: the person's own.
+function bundledRun(dataDir        , descriptor            , executable               )                                 {
+  return executable !== null && adapterToolPath(dataDir, descriptor) === executable ? descriptor.adapter?.tool?.run : undefined;
+}
+
+const isBundledTool = (dataDir        , descriptor            , executable               )          => bundledRun(dataDir, descriptor, executable) !== undefined;
 
 // Detection of the person's tool, and the choice of the tool that answers: theirs when its version is one the descriptor supports, else the one the adapter brings
 // (and a note that says how to get theirs supported). The chosen tool is `executable` and its version is `version`: that is what is shown, reported to Squid,
@@ -1431,9 +1478,9 @@ function lockProblem(adapter         , lockText                    )            
 }
 
 // The versions of the person's tool the adapter works with, from what the adapter package itself depends on (codex-acp asks for @openai/codex ^0.177.4:
-// ">=0.177.4 <0.178.0"). The tool package is the one `adapter.tool` lies in. Undefined when the adapter brings no tool or its dependency is not understood.
+// ">=0.177.4 <0.178.0"). The tool package is the tool's `rangePackage`. Undefined when there is none or the dependency is not understood.
 function toolVersionsFromLock(adapter         , lockText        )                     {
-  const toolPackage = /^node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(adapter.tool ?? "")?.[1];
+  const toolPackage = adapter.tool?.rangePackage;
   if (!toolPackage) return undefined;
 
   try {
@@ -1442,6 +1489,13 @@ function toolVersionsFromLock(adapter         , lockText        )               
   } catch {
     return undefined;
   }
+}
+
+// Why the paths of the tool the adapter brings do not fit its lock file: each must lie in a package the lock has.
+function toolProblem(adapter         , lockText        )                     {
+  const packages = JSON.parse(lockText).packages ?? {};
+  const missing = Object.values(adapter.tool?.paths ?? {}).find((path) => !packages[/^(node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(path)?.[1] ?? ""]);
+  return missing ? `the tool path ${missing} is not in a package of its lock file` : undefined;
 }
 
 // The integrity npm recorded for the package we asked for, read from the lock file the install used.
@@ -1481,7 +1535,7 @@ async function installAdapter(options                                           
   if (integrity !== adapter.integrity) return failed(dir, `${adapter.package}@${adapter.version} is not the package this version of squid-agent was checked against (integrity differs); it was not installed`);
 
   writeFileSync(join(dir, "installed.json"), JSON.stringify({ package: adapter.package, version: adapter.version, integrity }));
-  if (adapter.tool && !existsSync(join(dir, adapter.tool))) return failed(dir, `${adapter.package} did not bring ${adapter.tool}`);
+  if (adapter.tool && !resolveToolPath(dir, adapter.tool)) return failed(dir, `${adapter.package} did not bring its tool for this computer (${Object.values(adapter.tool.paths).join(", ")})`);
 
   return adapterEntry(options.dataDir, options.descriptor) ? { ok: true } : failed(dir, `${adapter.package} has no ${adapter.bin}`);
 }
@@ -1491,7 +1545,7 @@ function failed(dir        , message        )                {
   return { ok: false, message };
 }
 
-return { adapterDir, adapterEntry, adapterToolPath, ownToolVersion, isBundledTool, detectTool, adapterPackageJson, lockProblem, toolVersionsFromLock, installAdapter };
+return { adapterDir, adapterEntry, toolKeys, resolveToolPath, adapterToolPath, ownToolVersion, bundledRun, isBundledTool, detectTool, adapterPackageJson, lockProblem, toolVersionsFromLock, toolProblem, installAdapter };
 })();
 
 const m_agent_proxy_ts = (() => {
@@ -4835,7 +4889,7 @@ const { join } = n_node_path;
 const { parseArgs } = n_node_util;
 const { UsageError, writePrivateFile } = m_bridge_forwarding_ts;
 const { SquidApi, ApiError, RunnerRevokedError, CertificateError, assertSafeTls, isLocalHost, parseServer,             } = m_agent_api_ts;
-const { adapterEntry, adapterDir, adapterToolPath, detectTool, installAdapter, isBundledTool, ownToolVersion } = m_agent_adapters_ts;
+const { adapterEntry, adapterDir, adapterToolPath, bundledRun, detectTool, installAdapter, ownToolVersion } = m_agent_adapters_ts;
 const { startedBadlyNote } = m_agent_toolchoice_ts;
 const { CheckStore, mayRecheckAutomatically } = m_agent_checks_ts;
 const { runSafetyCheck } = m_agent_check_ts;
@@ -4860,7 +4914,7 @@ const { harnessLines,          } = m_agent_ui_ts;
                                       
                                                                        
                                                                                                                                           
-                                                                                                                                     
+                                                                                                                                  
                                                    
                                                                   
                                             
@@ -5151,7 +5205,7 @@ async function runSignIn(deps         , descriptor            , showNote = false
   if (installed.tool?.pending) return out.say(`${installed.tool.note} It signs in with that one, and the adapter is not installed yet. Run: ${runCommand} install ${descriptor.id}`), false;
   if (showNote && installed.tool?.note) out.say(installed.tool.note);
 
-  const spec = signInSpec(descriptor, installed.executable, harnessHomeOf(deps.dataDir, descriptor.id), isBundledTool(deps.dataDir, descriptor, installed.executable));
+  const spec = signInSpec(descriptor, installed.executable, harnessHomeOf(deps.dataDir, descriptor.id), bundledRun(deps.dataDir, descriptor, installed.executable));
   if (!spec) return out.say(`${descriptor.displayName} has no sign-in command here; sign in with the tool itself.`), false;
 
   out.say(`This is ${descriptor.displayName}'s own sign-in, kept apart from your normal settings (none of your own MCP servers, plugins or always-allow rules apply in Squid conversations); it is needed once.`);
@@ -5212,7 +5266,7 @@ async function ensureAdapter(deps         , descriptor            , consented   
   if (!adapter || adapterEntry(deps.dataDir, descriptor)) return true;
 
   const name = descriptor.displayName;
-  const tail = adapter.tool ? `It also brings a ${name} it is built for (about 400 MB in all, kept apart from yours). Yours is used when its version is supported; the one that comes with the adapter only when it is not, and you are told.` : `It drives the ${name} you already have.`;
+  const tail = adapter.tool ? `It also brings a ${name} it is built for (a download of several hundred MB, kept apart from yours). Yours is used when its version is supported; the one that comes with the adapter only when it is not, and you are told.` : `It drives the ${name} you already have.`;
   const what = `${name} needs the ACP adapter ${adapter.package} ${adapter.version}. It is downloaded from npm with everything it depends on into ${adapterDir(deps.dataDir, descriptor)}, with install scripts switched off and every package's integrity checked against a lock file. ${tail}`;
   if (!consented) {
     if (!deps.interactive || !deps.ask) return deps.out.say(`${what} Run again with --yes to allow that.`), false;
@@ -5566,7 +5620,24 @@ const harnessSources            = [
       "package": "@agentclientprotocol/claude-agent-acp",
       "version": "0.118.0",
       "integrity": "sha512-DCwsLkDU8hkl3uBw1rBtUOht0P1VcySlaC7+quGwYFQF4lwFmraqqLorVMXr917uX2myGLfiBcH2xK9iKf1WrA==",
-      "bin": "dist/index.js"
+      "bin": "dist/index.js",
+      "tool": {
+        "run": "direct",
+        "paths": {
+          "darwin-arm64": "node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
+          "darwin-x64": "node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64/claude",
+          "linux-arm64": "node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64/claude",
+          "linux-x64": "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude",
+          "linux-arm64-musl": "node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64-musl/claude",
+          "linux-x64-musl": "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64-musl/claude",
+          "win32-arm64": "node_modules/@anthropic-ai/claude-agent-sdk-win32-arm64/claude.exe",
+          "win32-x64": "node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe"
+        },
+        "version": {
+          "file": "node_modules/@anthropic-ai/claude-agent-sdk/package.json",
+          "field": "claudeCodeVersion"
+        }
+      }
     },
     "isolation": {
       "privateHome": true,
@@ -5603,7 +5674,7 @@ const harnessSources            = [
     "mcp": "stdio",
     "checked": {
       "status": "docs",
-      "docs": "The adapter (@agentclientprotocol/claude-agent-acp 0.118.0) drives the person's own Claude Code through CLAUDE_CODE_EXECUTABLE; its README says that one must be 2.1.327 or newer (the adapter sends a session's MCP servers and settings over stdin), which is `versions`. It also depends on a Claude Code of its own (Claude Agent SDK 0.3.347, native binary 2.1.347 in a per-OS package), not used here: that would need a per-OS tool path and its version from running it, so a person with an older Claude Code is told to update (`claude update`, listed in `claude --help`). Not run live."
+      "docs": "The adapter (@agentclientprotocol/claude-agent-acp 0.118.0) runs the person's own Claude Code through CLAUDE_CODE_EXECUTABLE; its README says that one must be 2.1.327 or newer (the adapter sends a session's MCP servers and settings over stdin), which is `versions`. When CLAUDE_CODE_EXECUTABLE is unset it runs the Claude Code that comes with it (dist/claude-cli.js: the native binary of the platform package of @anthropic-ai/claude-agent-sdk, glibc or musl on Linux), so a person with an older Claude Code is answered through that one, with a note and `claude update` (listed in `claude --help`). `adapter.tool.paths` are those packages' binaries, run directly; the version is the SDK's own `claudeCodeVersion` field (2.1.347), a static statement, so nothing is run to read it. Not run live."
     },
     "registryId": "claude-acp",
     "versions": ">=2.1.327",

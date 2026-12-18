@@ -82,7 +82,7 @@ test("Codex: shell, command execution, web search, apps, browser, hooks and plug
   assert.equal(d.isolation.env.CODEX_HOME, "{harnessHome}/codex");
   assert.equal(d.isolation.env.CODEX_PATH, "{toolPath}", "the person's own Codex is used when its version is supported");
   assert.equal(d.adapter?.package, "@agentclientprotocol/codex-acp");
-  assert.equal(d.adapter?.tool, "node_modules/@openai/codex/bin/codex.js");
+  assert.deepEqual(d.adapter?.tool?.paths, { "*": "node_modules/@openai/codex/bin/codex.js" });
 });
 
 test("Gemini CLI and Copilot: no extensions, no custom instructions, no builtin MCP servers, their own home", () => {
