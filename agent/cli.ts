@@ -330,9 +330,7 @@ async function offerAction(deps: CliDeps, descriptor: Descriptor, action: Action
     return;
   }
 
-  // A tool that was already answering in Squid here (it has a remembered conversation) before safety checks existed would otherwise just stop: say why, at once.
-  const was = action === "check" && new SessionStore(deps.dataDir).usedBy(descriptor.id);
-  const why = was ? `${descriptor.displayName} was answering in Squid on this computer, but this version only lets a tool answer after a one-time safety check, so it has stopped until then.` : "";
+  const why = action === "check" ? recheckReason(deps, descriptor, installed) : "";
   const need = action === "check" ? `${why ? `${why} ` : ""}${descriptor.displayName} needs a one-time safety check (two to seven short questions of its own quota).` : `${descriptor.displayName} needs its adapter installed first.`;
   const next = action === "install-adapter" ? "install" : "check";
   if (!deps.interactive || !deps.ask) return deps.out.say(`${need} Run: ${runCommand} ${next} ${descriptor.id}`);
@@ -340,6 +338,25 @@ async function offerAction(deps: CliDeps, descriptor: Descriptor, action: Action
   const answer = (await deps.ask(`${need} Do it now? [Y/n] `)).trim().toLowerCase();
   if (answer === "" || answer.startsWith("y")) await runCheckFlow(deps, descriptor, installed, true);
   else deps.out.say(`Skipped. Run later: ${runCommand} ${next} ${descriptor.id}`);
+}
+
+// Why a tool that answered here before must be checked again: a check holds for one version of the tool, its adapter and how it is started, and the person
+// should hear which of these changed (most often the tool updated itself). A tool that answered before safety checks existed is told that instead.
+function recheckReason(deps: CliDeps, descriptor: Descriptor, installed: Detected): string {
+  const name = descriptor.displayName;
+  const record = new CheckStore(deps.dataDir).get(descriptor.id);
+  const again = "so its safety check must run again: a check holds for one version only.";
+
+  if (record && record.at > 0) {
+    if ((record.toolKind ?? "own") !== (installed.tool?.kind ?? "own")) return `${name} now answers with ${installed.tool?.kind === "bundled" ? "the copy that comes with its adapter" : "your own copy"}, ${again}`;
+    if (record.toolVersion !== installed.version) return `${name} was updated from ${record.toolVersion ?? "an unknown version"} to ${installed.version ?? "an unknown version"}, ${again}`;
+    if (record.adapterVersion !== (descriptor.adapter?.version ?? null)) return `The adapter of ${name} was updated to ${descriptor.adapter?.version ?? "none"}, ${again}`;
+    return `This version of squid-agent starts ${name} differently, ${again}`;
+  }
+
+  // A tool that was already answering in Squid here (it has a remembered conversation) before safety checks existed would otherwise just stop: say why, at once.
+  if (new SessionStore(deps.dataDir).usedBy(descriptor.id)) return `${name} was answering in Squid on this computer, but this version only lets a tool answer after a one-time safety check, so it has stopped until then.`;
+  return "";
 }
 
 async function offerSignIn(deps: CliDeps, descriptor: Descriptor): Promise<void> {
