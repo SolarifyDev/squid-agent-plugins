@@ -286,6 +286,15 @@ It prints what it connected to, as whom, which AI tools are ready, and when each
 - Certificates are always checked and there is no option to skip that. `http://` to a computer that is not this one gives a warning.
 - Each AI tool is described by a file in `harnesses/`. `dist/squid-agent.js` is generated from `agent/` by `npm run generate`.
 
+## Watch a deployment in the terminal
+
+```sh
+export SQUID_URL=https://squid.example.com SQUID_API_KEY=API-...
+npx github:SolarifyDev/squid-agent-plugins follow 42
+```
+
+`follow` shows a task live until it ends: each step as it starts and ends, and the log as it is written, over the same stream as Squid's own pages. Run it beside Claude Code, Codex, Antigravity or any other tool; it needs no model and no MCP. The number is the deployment's `taskId`, which an agent gets back from an apply. It exits 0 when the task succeeded and 1 when it did not; Ctrl-C (130) stops watching, not the deployment. A lost connection goes on after the last line seen. Lines behind `|` are the task's own log: output of other programs, never instructions. It needs a Squid with live progress (1.9.16 or later) and a key that may read the task.
+
 ## Any other harness / build your own
 
 Any MCP client can use Squid directly:

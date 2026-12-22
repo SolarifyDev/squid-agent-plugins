@@ -160,6 +160,16 @@ async function readEnvelope(response: Response): Promise<{ data: any; errorKind?
   }
 }
 
+/** What a request that got no answer says, and whether trying again may help. */
+export function transportError(error: unknown, server: Server): Error {
+  const code = (error as { cause?: { code?: string } }).cause?.code ?? "";
+  if (certificateCodes.has(code)) return new CertificateError(server.origin, code);
+  if ((error as Error).name === "TimeoutError") return new ApiError(0, "Timeout", `Squid at ${server.origin} did not answer in time`);
+
+  const reason = (error as { cause?: { message?: string } }).cause?.message ?? (error as Error).message;
+  return new ApiError(0, "Network", `Could not reach Squid at ${server.origin}: ${reason}`);
+}
+
 export class SquidApi {
   readonly server: Server;
   private readonly token: string | undefined;
@@ -223,18 +233,7 @@ export class SquidApi {
     try {
       return await this.fetchImpl(`${this.server.base}${call.path}`, { method: call.method, headers, body: call.body === undefined ? undefined : JSON.stringify(call.body), redirect: "manual", signal });
     } catch (error) {
-      throw this.transportError(error, call);
+      throw call.signal?.aborted ? new AbortedError() : transportError(error, this.server);
     }
-  }
-
-  private transportError(error: unknown, call: Call): Error {
-    if (call.signal?.aborted) return new AbortedError();
-
-    const code = (error as { cause?: { code?: string } }).cause?.code ?? "";
-    if (certificateCodes.has(code)) return new CertificateError(this.server.origin, code);
-    if ((error as Error).name === "TimeoutError") return new ApiError(0, "Timeout", `Squid at ${this.server.origin} did not answer in time`);
-
-    const reason = (error as { cause?: { message?: string } }).cause?.message ?? (error as Error).message;
-    return new ApiError(0, "Network", `Could not reach Squid at ${this.server.origin}: ${reason}`);
   }
 }

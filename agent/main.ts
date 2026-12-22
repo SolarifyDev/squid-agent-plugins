@@ -6,6 +6,7 @@ import { withOwnDescriptors, parseCli, connectCommand, statusCommand, disconnect
 import { buildCatalogue } from "./catalogue.ts";
 import { adapterLocks, harnessSources, listedSources, runnerVersion } from "./generated.ts";
 import { runProxy } from "./proxy.ts";
+import { followCommand } from "./follow.ts";
 import { createOut } from "./ui.ts";
 import { ApiError, CertificateError } from "./api.ts";
 
@@ -38,6 +39,8 @@ async function run(argv: string[]): Promise<number> {
   if (args.command === "version") return console.log(runnerVersion), 0;
 
   const out = createOut();
+  if (args.command === "follow") return followCommand(args, { out, env: process.env, version: runnerVersion }, stopSignal(out));
+
   const dataDir = args.dataDir ?? defaultDataDir(process.platform, process.env);
   const catalogue = withOwnDescriptors(buildCatalogue(listedSources, "listed", buildCatalogue(harnessSources)), dataDir, (text) => out.warn(text));
   const deps = { ...defaultDeps(out, dataDir, catalogue, runnerVersion, proxyCommand()), adapterLocks };

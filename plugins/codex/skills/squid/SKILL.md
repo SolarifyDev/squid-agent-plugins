@@ -133,6 +133,7 @@ Read [references/releases.md](references/releases.md) for details. In short:
 3. Call again with `afterSequenceNumber` set to `nextSequenceNumber`. Never reset or invent the cursor. When `hasMoreLines` is true, call again at once.
 4. Stop when `isCompleted` is true. `state` is one of `Pending`, `Executing`, `Paused`, `Cancelling`, `Success`, `Failed`, `Cancelled` or `TimedOut`. On anything but `Success`, summarise the cause from `steps` and the lines (page back with `squid_get_task_log` if needed).
 
+- A user who wants to watch every line can run `npx github:SolarifyDev/squid-agent-plugins follow <taskId>` in their own terminal (the README says how to set the address and key). Offer it once for a long deployment; keep using `squid_wait_task` yourself, which costs far fewer tokens than reading the log.
 - `hasPendingInterruptions`: the task waits for a person (a manual intervention or a failure to decide). Call `squid_list_interruptions` with `taskId` and tell the user each one's `instructions`, `options` and `responsibleTeams`. A person answers it in Squid; you cannot and must not. Keep following only while they want you to.
 - `Paused`: it will not move until a person resumes it in Squid. Tell the user; follow it with `waitSeconds` 25 only while they want you to.
 
