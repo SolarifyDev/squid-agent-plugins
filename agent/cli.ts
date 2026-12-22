@@ -25,7 +25,7 @@ import { harnessHomeOf, sweepWorkdirs, workRoot } from "./workdir.ts";
 import { harnessLines, type Out } from "./ui.ts";
 import type { Settings } from "./worker.ts";
 
-export type Parsed = { command: "connect" | "status" | "disconnect" | "sign-in" | "check" | "install" | "help" | "version"; server?: string; code?: string; name?: string; dataDir?: string; harness?: string; yes?: boolean };
+export type Parsed = { command: "connect" | "status" | "disconnect" | "sign-in" | "check" | "install" | "follow" | "help" | "version"; server?: string; code?: string; name?: string; dataDir?: string; harness?: string; yes?: boolean; taskId?: number };
 export type CliDeps = {
   out: Out;
   dataDir: string;
@@ -64,6 +64,8 @@ Usage:
       the same road (it starts wherever the tool is): adapter, sign-in, then the safety check of two to seven short questions
   ${runCommand} status
       show what this computer is connected to
+  ${runCommand} follow <task id> [--server <address>]
+      show a deployment live here until it ends (reads SQUID_URL and SQUID_API_KEY)
   ${runCommand} disconnect
       forget this computer's connection (then remove it in Squid too)
   ${runCommand} --version
@@ -91,11 +93,14 @@ export function parseCli(argv: string[]): Parsed {
   if (values.version) return { command: "version" };
 
   const command = positionals[0];
-  if (!["connect", "status", "disconnect", "sign-in", "check", "install", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
+  if (!["connect", "status", "disconnect", "sign-in", "check", "install", "follow", "help"].includes(command)) throw new UsageError(`unknown command "${command}"\n\n${usage}`);
 
   const code = values.code?.toUpperCase();
   if (code !== undefined && !codePattern.test(code)) throw new UsageError("the pairing code looks like ABCD-1234; make a new one in Squid under your profile, AI Agent");
   if (command === "connect" && !values.server) throw new UsageError(`connect needs --server <address>, for example --server https://squid.example.com\n\n${usage}`);
+
+  if (command === "follow" && !/^[1-9]\d{0,9}$/.test(positionals[1] ?? "")) throw new UsageError("follow needs a task id, for example: follow 42 (a deployment's taskId, or the number in its page)");
+  if (command === "follow") return { command, server: values.server, taskId: Number(positionals[1]) };
 
   return { command: command as Parsed["command"], server: values.server, code, name: values.name, dataDir: values["data-dir"], harness: positionals[1], yes: values.yes };
 }
