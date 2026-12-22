@@ -122,7 +122,8 @@ async function send(origin: string, credentials: Credentials | null, message: Re
   if (!credentials) throw new NoRunError();
   if (new URL(credentials.mcpUrl).origin !== origin) throw new Error("refusing to send the run token to an address that is not the paired server");
 
-  const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "X-Squid-Run-Token": credentials.runToken, "X-Space-Id": String(credentials.spaceId) };
+  // Both transports pass on what comes before an answer. Squid sends progress first only to a runner that says so, because an older one took the first message for the answer.
+  const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "X-Squid-Run-Token": credentials.runToken, "X-Squid-Relays-Progress": "1", "X-Space-Id": String(credentials.spaceId) };
   if (protocolVersion) headers["MCP-Protocol-Version"] = protocolVersion;
 
   const response = await fetch(credentials.mcpUrl, { method: "POST", headers, body: JSON.stringify(message), redirect: "manual", signal: AbortSignal.timeout(120_000) });
