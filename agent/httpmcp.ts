@@ -12,7 +12,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { createSession, forward, isInitialize, type Reply, type Session } from "../bridge/forwarding.ts";
+import { createSession, forward, isInitialize, messagesOf, type Reply, type Session } from "../bridge/forwarding.ts";
 import { hooksFor, withoutElicitation, type State } from "./proxy.ts";
 import type { Link } from "./channel.ts";
 
@@ -26,6 +26,30 @@ const digestOf = (value: string) => createHash("sha256").update(value).digest();
 
 function notFound(res: ServerResponse): void {
   res.writeHead(404, { "Content-Type": "application/json" }).end("{}");
+}
+
+// What Squid sends before the answer (progress on a slow call) goes on at once, as an event of a stream, to a client that takes one, and is left out
+// for one that does not: it must never stand in the answer's place. An answer that comes alone stays plain JSON.
+function relayTo(res: ServerResponse, streams: boolean, batch: boolean): { write: (reply: Reply) => void; end: () => void } {
+  const answers: Reply[] = [];
+  const send = (reply: Reply) => void res.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
+
+  const write = (reply: Reply) => {
+    if (res.headersSent) return send(reply);
+    if (messagesOf(reply).every((m) => m.method === undefined)) return void answers.push(reply);
+    if (!streams) return;
+
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    [...answers, reply].forEach(send);
+  };
+
+  const end = () => {
+    if (res.headersSent) return void res.end();
+    if (answers.length === 0) return void res.writeHead(202).end();
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(batch ? answers.flat() : answers[0]));
+  };
+
+  return { write, end };
 }
 
 async function readBody(req: IncomingMessage): Promise<string | undefined> {
@@ -98,10 +122,10 @@ export class LocalMcpServer {
     if (text === undefined) return void res.writeHead(413).end();
 
     entry.link.markConnected();
-    await this.serve(entry, text, res);
+    await this.serve(entry, text, res, req.headers.accept?.includes("text/event-stream") === true);
   }
 
-  private async serve(entry: Registered, text: string, res: ServerResponse): Promise<void> {
+  private async serve(entry: Registered, text: string, res: ServerResponse, streams: boolean): Promise<void> {
     let message: Reply;
     try {
       message = JSON.parse(text) as Reply;
@@ -111,13 +135,12 @@ export class LocalMcpServer {
 
     if (entry.link.credentials && !entry.state.secrets.includes(entry.link.credentials.runToken)) entry.state.secrets.push(entry.link.credentials.runToken);
 
-    const replies: Reply[] = [];
-    const hooks = { ...hooksFor(entry.origin, entry.state, () => entry.session.protocolVersion), write: (reply: Reply) => void replies.push(reply), diagnostic: () => {} };
+    const relay = relayTo(res, streams, Array.isArray(message));
+    const hooks = { ...hooksFor(entry.origin, entry.state, () => entry.session.protocolVersion), write: relay.write, diagnostic: () => {} };
     const task = forward(hooks, entry.session, withoutElicitation(message));
     if (isInitialize(message)) entry.session.initializing = task;
     await task;
 
-    if (replies.length === 0) return void res.writeHead(202).end();
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(Array.isArray(message) ? replies.flat() : replies[0]));
+    relay.end();
   }
 }

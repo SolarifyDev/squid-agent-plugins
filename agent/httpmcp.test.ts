@@ -1,7 +1,8 @@
 // The loopback HTTP MCP server: the same core as the stdio proxy behind a door that has to be kept shut.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { TokenChannel } from "./channel.ts";
 import { sessionHeader } from "./httpmcp.ts";
 import { FakeSquid } from "./testing/fake-squid.ts";
@@ -113,6 +114,44 @@ test("an elicitation the server sends is declined and never reaches the harness"
 
   assert.equal(text.includes("elicitation/create"), false);
   assert.deepEqual(squid.mcp.find((c) => c.body.id === "srv-1")?.body.result, { action: "decline" });
+});
+
+const progress = { jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: "p", progress: 1, message: "Step 1" } };
+const slowCall = { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "squid_wait_task", arguments: {}, _meta: { progressToken: "p" } } };
+
+test("progress on a slow call reaches a harness that takes a stream while the call runs, and the answer comes after it", async (t) => {
+  const { link, server, run } = await setup(t);
+  let finish = () => {};
+  const slow = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/event-stream" }).write(`data: ${JSON.stringify(progress)}\n\n`);
+    finish = () => void res.end(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 9, result: { content: [] } })}\n\n`);
+  });
+  await new Promise<void>((resolve) => slow.listen(0, "127.0.0.1", resolve));
+  t.after(() => (slow.close(), slow.closeAllConnections()));
+  const origin = `http://127.0.0.1:${(slow.address() as AddressInfo).port}`;
+  link.setCredentials({ runToken: run.runToken, mcpUrl: `${origin}/mcp`, spaceId: 1 });
+  const { url, headers } = server.register(link, origin);
+
+  const reply = await fetch(url, { method: "POST", headers: { [headers[0].name]: headers[0].value, Accept: "application/json, text/event-stream" }, body: JSON.stringify(slowCall), signal: AbortSignal.timeout(10_000) });
+  const events = reply.body!.pipeThrough(new TextDecoderStream()).getReader();
+  const first = (await events.read()).value!;
+  finish();
+  let rest = "";
+  for (let next = await events.read(); !next.done; next = await events.read()) rest += next.value;
+
+  assert.match(reply.headers.get("content-type")!, /text\/event-stream/);
+  assert.equal(first, `event: message\ndata: ${JSON.stringify(progress)}\n\n`);
+  assert.equal(rest, `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 9, result: { content: [] } })}\n\n`);
+});
+
+test("a harness that takes only JSON gets the answer, never a progress message in its place", async (t) => {
+  const { squid, post } = await setup(t);
+  squid.mcpBefore = () => [progress, progress];
+
+  const reply = await post(slowCall);
+
+  assert.match(reply.headers.get("content-type")!, /application\/json/);
+  assert.equal((await reply.json()).id, 9);
 });
 
 test("the tool names the server lists are told to the runner", async (t) => {
