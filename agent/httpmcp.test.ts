@@ -44,6 +44,7 @@ test("a call is forwarded with the run token and the space, and the answer comes
   assert.equal(JSON.parse(text).result.serverInfo.name, "fake-squid");
   assert.equal(JSON.parse(call).result.content[0].text, "done squid_get_context");
   assert.equal(squid.mcp[0].headers["x-squid-run-token"], run.runToken);
+  assert.equal(squid.mcp[0].headers["x-squid-relays-progress"], "1");
   assert.equal(squid.mcp[0].headers["x-space-id"], "1");
   assert.equal(squid.mcp[0].headers[sessionHeader], undefined, "the session secret is not passed on to Squid");
   assert.equal([...reply.headers.entries()].join().includes(run.runToken), false);

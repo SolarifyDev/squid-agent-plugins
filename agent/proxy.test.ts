@@ -56,6 +56,7 @@ test("a call is forwarded with the run token and the space, and the answer comes
   assert.equal(reply.result.serverInfo.name, "fake-squid");
   assert.equal(call.result.content[0].text, "done squid_get_context");
   assert.equal(squid.mcp[0].headers["x-squid-run-token"], run.runToken);
+  assert.equal(squid.mcp[0].headers["x-squid-relays-progress"], "1");
   assert.equal(squid.mcp[0].headers["x-space-id"], "1");
   assert.equal(squid.mcp[0].headers["x-api-key"], undefined);
   proxy.child.kill();
