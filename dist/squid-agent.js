@@ -1707,7 +1707,7 @@ return { withoutElicitation, hooksFor, runProxy };
 const m_agent_httpmcp_ts = (() => {
 const { createServer,                                                        } = n_node_http;
 const { createHash, randomBytes, timingSafeEqual } = n_node_crypto;
-const { createSession, forward, isInitialize,                          } = m_bridge_forwarding_ts;
+const { createSession, forward, isInitialize, messagesOf,                          } = m_bridge_forwarding_ts;
 const { hooksFor, withoutElicitation,            } = m_agent_proxy_ts;
 // A second way for a harness to reach Squid's tools: a loopback HTTP MCP server, for tools that do not start a stdio proxy (GitHub Copilot's ACP mode
 // rejects every MCP server that is not http or sse). It does exactly what the stdio proxy does, with the same core: the run token stays in the runner
@@ -1723,7 +1723,7 @@ const { hooksFor, withoutElicitation,            } = m_agent_proxy_ts;
                                                                                                  
                                                                        
                                             
-                                                                                                         
+                                                                                                                     
                                                                       
                                          
 
@@ -1737,6 +1737,30 @@ const digestOf = (value        ) => createHash("sha256").update(value).digest();
 
 function notFound(res                )       {
   res.writeHead(404, { "Content-Type": "application/json" }).end("{}");
+}
+
+// What Squid sends before the answer (progress on a slow call) goes on at once, as an event of a stream, to a client that takes one, and is left out
+// for one that does not: it must never stand in the answer's place. An answer that comes alone stays plain JSON.
+function relayTo(res                , streams         , batch         )                                                     {
+  const answers          = [];
+  const send = (reply       ) => void res.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
+
+  const write = (reply       ) => {
+    if (res.headersSent) return send(reply);
+    if (messagesOf(reply).every((m) => m.method === undefined)) return void answers.push(reply);
+    if (!streams) return;
+
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    [...answers, reply].forEach(send);
+  };
+
+  const end = () => {
+    if (res.headersSent) return void res.end();
+    if (answers.length === 0) return void res.writeHead(202).end();
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(batch ? answers.flat() : answers[0]));
+  };
+
+  return { write, end };
 }
 
 async function readBody(req                 )                              {
@@ -1809,10 +1833,10 @@ class LocalMcpServer {
     if (text === undefined) return void res.writeHead(413).end();
 
     entry.link.markConnected();
-    await this.serve(entry, text, res);
+    await this.serve(entry, text, res, req.headers.accept?.includes("text/event-stream") === true);
   }
 
-          async serve(entry            , text        , res                )                {
+          async serve(entry            , text        , res                , streams         )                {
     let message       ;
     try {
       message = JSON.parse(text)         ;
@@ -1822,14 +1846,13 @@ class LocalMcpServer {
 
     if (entry.link.credentials && !entry.state.secrets.includes(entry.link.credentials.runToken)) entry.state.secrets.push(entry.link.credentials.runToken);
 
-    const replies          = [];
-    const hooks = { ...hooksFor(entry.origin, entry.state, () => entry.session.protocolVersion), write: (reply       ) => void replies.push(reply), diagnostic: () => {} };
+    const relay = relayTo(res, streams, Array.isArray(message));
+    const hooks = { ...hooksFor(entry.origin, entry.state, () => entry.session.protocolVersion), write: relay.write, diagnostic: () => {} };
     const task = forward(hooks, entry.session, withoutElicitation(message));
     if (isInitialize(message)) entry.session.initializing = task;
     await task;
 
-    if (replies.length === 0) return void res.writeHead(202).end();
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(Array.isArray(message) ? replies.flat() : replies[0]));
+    relay.end();
   }
 }
 
