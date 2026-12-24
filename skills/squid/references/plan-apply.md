@@ -58,7 +58,7 @@ The result's `data` has `planId`, `status` and `operations` (each with `ref`, `o
 - `PartiallyApplied`: say which operations applied, which failed and which did not run (`NotRun`). What ran stays applied.
 - `Failed`: the first operation failed; nothing was applied. Explain its `errors`.
 - `Interrupted`: the call was cut off; what ran stays applied. Resume as above.
-- Deployments and publishes: follow the `taskId` with `squid_wait_task` (SKILL.md section 9).
+- Deployments and publishes: follow the `taskId` with `squid_wait_task` (SKILL.md section 9). Agent upgrades: `squid_wait_upgrade`; Octopus imports: `squid_wait_import`.
 
 ## Secrets
 
